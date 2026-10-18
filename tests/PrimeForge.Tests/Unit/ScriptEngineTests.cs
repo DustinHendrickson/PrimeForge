@@ -72,6 +72,26 @@ public class ScriptEngineTests
     }
 
     [Fact]
+    public void Pronouns_AgreeWithGenderEstablishedByANoun()
+    {
+        // No pronoun has been used for Anna yet: "sister" in the RG Tree establishes her gender, so "him" is Rex
+        var read = new TestGraph().Compile("My sister Anna has a dog named Rex. The cats love him.");
+        var love = read.Sentences[1].Result.Triples.Single(t => t.Type == "VERY(FEEL(GOOD))");
+
+        Assert.Equal("rex", love.ResolvedObjectId);
+    }
+
+    [Fact]
+    public void Names_NeverDecideGender()
+    {
+        // Nothing in the text establishes a gender for either name, so the most salient subject wins
+        var read = new TestGraph().Compile("Anna met Rex. He smiled.");
+        var smile = read.Sentences[1].Result.Triples.Single(t => t.Type == "SMILE");
+
+        Assert.Equal("anna", smile.ResolvedSubjectId);
+    }
+
+    [Fact]
     public void DirectSpeech_ShiftsIToTheQuotedSpeaker()
     {
         var read = new TestGraph().Compile("I am tired, said the boy.");

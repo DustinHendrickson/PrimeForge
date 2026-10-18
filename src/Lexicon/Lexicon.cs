@@ -37,6 +37,9 @@ public class PronounInfo
     public string? PrimeConcept { get; set; }
     /// <summary>Quantifier carried by the pronoun (everyone = ALL, nobody = NOT).</summary>
     public string? Quantifier { get; set; }
+
+    /// <summary>Grammatical gender of third-person singular pronouns: masculine (he), feminine (she), neuter (it).</summary>
+    public string? Gender { get; set; }
     public bool Negative { get; set; }
 }
 
@@ -65,7 +68,8 @@ public static class Lexicon
             p[word] = new PronounInfo
             {
                 Lemma = lemma, Person = person, Number = number, Case = @case, Deixis = deixis,
-                PrimeConcept = primeConcept, Quantifier = quantifier, Negative = negative
+                PrimeConcept = primeConcept, Quantifier = quantifier, Negative = negative,
+                Gender = lemma switch { "he" => "masculine", "she" => "feminine", "it" => "neuter", _ => null }
             };
 
         Add("i", "I", 1, "singular", "subject", "speaker");
@@ -397,6 +401,20 @@ public static class Lexicon
     private static readonly HashSet<string> KnownNouns = Set(
         "animal", "festival", "hospital", "capital", "signal", "metal", "crystal", "terminal", "criminal", "individual",
         "native", "relative", "detective", "motive", "objective", "machine", "medal", "pedal", "rival", "arrival", "potential");
+
+    /// <summary>
+    /// Lexical gender of person nouns whose meaning carries it (sister, boy). Proper names are deliberately absent:
+    /// a name says nothing about which pronoun the text will use.
+    /// </summary>
+    public static readonly Dictionary<string, string> NounGenders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["man"] = "masculine", ["boy"] = "masculine", ["father"] = "masculine", ["brother"] = "masculine",
+        ["son"] = "masculine", ["husband"] = "masculine", ["king"] = "masculine", ["uncle"] = "masculine",
+        ["nephew"] = "masculine", ["grandfather"] = "masculine",
+        ["woman"] = "feminine", ["girl"] = "feminine", ["mother"] = "feminine", ["sister"] = "feminine",
+        ["daughter"] = "feminine", ["wife"] = "feminine", ["queen"] = "feminine", ["aunt"] = "feminine",
+        ["niece"] = "feminine", ["grandmother"] = "feminine"
+    };
 
     /// <summary>Wh-words → the prime concept they ask about.</summary>
     public static readonly Dictionary<string, string> WhConcepts = new(StringComparer.OrdinalIgnoreCase)

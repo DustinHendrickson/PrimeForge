@@ -160,37 +160,33 @@ public class ReferentResolver
     }
 
     /// <summary>
-    /// Candidates are tried in order, each from most recent to oldest. Recent subjects come first (the subject of the
-    /// current or previous sentence is the most salient antecedent); "it" prefers unnamed things over names.
+    /// Agreement comes from the RG Tree: the pronoun's Gender and Number must agree with what the text has established
+    /// for the antecedent (a referent established as feminine is never the antecedent of a masculine pronoun).
+    /// Among agreeing candidates, tried in order from most recent to oldest: recent subjects first (the subject of the
+    /// current or previous sentence is the most salient antecedent); neuter prefers unnamed things over names.
     /// </summary>
     private ResolvedNode ResolvePronoun(RgNoun noun)
     {
         var lemma = noun.Lemma.ToLowerInvariant();
         bool Recent(DiscourseReferent m) => m.SentenceId == _sentenceId || m.SentenceId == _context.PreviousSentenceId;
-        // A referent already called by a different singular pronoun is not compatible
-        bool Compatible(DiscourseReferent m) => lemma switch
+        bool Agrees(DiscourseReferent m) => noun.Gender == null || m.Gender == null || m.Gender == noun.Gender;
+
+        var preferences = (noun.IsPlural, noun.Gender) switch
         {
-            "he" => !m.PronounForms.Contains("she") && !m.PronounForms.Contains("it"),
-            "she" => !m.PronounForms.Contains("he") && !m.PronounForms.Contains("it"),
-            "it" => !m.PronounForms.Contains("he") && !m.PronounForms.Contains("she"),
-            _ => true
-        };
-        var preferences = lemma switch
-        {
-            "he" or "she" => new Func<DiscourseReferent, bool>[]
+            (true, _) => new Func<DiscourseReferent, bool>[] { m => m.Plural && m.Subject && Recent(m), m => m.Plural, _ => true },
+            (false, "masculine" or "feminine") => new Func<DiscourseReferent, bool>[]
             {
-                m => m.Scope == EdgeScope.Instance && (m.Person || m.Proper) && Compatible(m) && m.Subject && Recent(m),
-                m => m.Scope == EdgeScope.Instance && (m.Person || m.Proper) && Compatible(m)
+                m => m.Scope == EdgeScope.Instance && (m.Person || m.Proper) && Agrees(m) && m.Subject && Recent(m),
+                m => m.Scope == EdgeScope.Instance && (m.Person || m.Proper) && Agrees(m)
             },
-            "it" => new Func<DiscourseReferent, bool>[]
+            (false, "neuter") => new Func<DiscourseReferent, bool>[]
             {
-                m => m.Scope == EdgeScope.Instance && !m.Person && !m.Proper && Compatible(m) && m.Subject && Recent(m),
-                m => m.Scope == EdgeScope.Instance && !m.Person && !m.Proper && Compatible(m),
-                m => m.Scope == EdgeScope.Instance && !m.Person && Compatible(m),
-                m => !m.Person && Compatible(m)
+                m => m.Scope == EdgeScope.Instance && !m.Person && !m.Proper && Agrees(m) && m.Subject && Recent(m),
+                m => m.Scope == EdgeScope.Instance && !m.Person && !m.Proper && Agrees(m),
+                m => m.Scope == EdgeScope.Instance && !m.Person && Agrees(m),
+                m => !m.Person && Agrees(m)
             },
-            "they" => new Func<DiscourseReferent, bool>[] { m => m.Plural && m.Subject && Recent(m), m => m.Plural, _ => true },
-            _ => new Func<DiscourseReferent, bool>[] { m => m.Scope == EdgeScope.Instance, _ => true }
+            _ => new Func<DiscourseReferent, bool>[] { m => m.Scope == EdgeScope.Instance && Agrees(m), _ => true }
         };
         var antecedent = preferences.Select(LastMention).FirstOrDefault(m => m != null);
         if (antecedent != null)
@@ -230,12 +226,11 @@ public class ReferentResolver
             Scope = node.Scope,
             Plural = noun.IsPronoun ? previous?.Plural ?? noun.IsPlural : noun.IsPlural,
             Proper = noun.IsProperNoun || previous?.Proper == true,
-            Person = previous?.Person == true || Lexicon.InNounClass(node.Lemma, "person") || noun.IsPronoun && noun.Lemma is "he" or "she",
+            Person = previous?.Person == true || Lexicon.InNounClass(node.Lemma, "person") || noun.Gender is "masculine" or "feminine",
             Subject = slot == NounSlot.Subject,
             SentenceId = _sentenceId,
-            PronounForms = previous?.PronounForms ?? new HashSet<string>(StringComparer.Ordinal)
+            // The first gender the text establishes sticks; mentions without one (names, "the dog") add nothing
+            Gender = previous?.Gender ?? noun.Gender
         });
-        if (noun.IsPronoun && noun.Lemma.ToLowerInvariant() is "he" or "she" or "it" or "they")
-            _context.Mentions[^1].PronounForms.Add(noun.Lemma.ToLowerInvariant());
     }
 }

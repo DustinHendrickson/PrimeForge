@@ -63,10 +63,10 @@ public class DiscourseReferent
     public bool Subject { get; set; }
 
     /// <summary>
-    /// Pronouns the text has already used for this referent (he, she, it, they). Evidence from the discourse itself:
-    /// a referent called "she" is not the antecedent of a later "him". Names are never used to guess these.
+    /// Grammatical gender established by the text's own RG Tree features (a pronoun used for it, or a noun like
+    /// "sister" describing it). Null until the text says; names are never used to guess it.
     /// </summary>
-    public HashSet<string> PronounForms { get; set; } = new(StringComparer.Ordinal);
+    public string? Gender { get; set; }
 
     public string SentenceId { get; set; } = string.Empty;
 }

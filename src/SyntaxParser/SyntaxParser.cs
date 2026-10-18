@@ -878,6 +878,11 @@ public class SyntaxParser : ISyntaxParser
             if (pronoun.PrimeConcept != null) node.Features["primeConcept"] = pronoun.PrimeConcept;
             if (pronoun.Quantifier != null) node.Features["quantifier"] = pronoun.Quantifier;
             if (pronoun.Negative) node.Features["negative"] = "true";
+            if (pronoun.Gender != null) node.Features["gender"] = pronoun.Gender;
+        }
+        else if (!proper && Lexicon.NounGenders.TryGetValue(lemma, out var nounGender))
+        {
+            node.Features["gender"] = nounGender;
         }
         if (head.Tag is "WP" or "WRB" && Lexicon.WhConcepts.TryGetValue(head.Lower, out var whConcept))
         {

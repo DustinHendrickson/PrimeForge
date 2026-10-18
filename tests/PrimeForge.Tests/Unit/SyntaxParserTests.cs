@@ -32,6 +32,22 @@ public class SyntaxParserTests
         Assert.Equal("brown", tree.ChildWith("acomp")!.Label);
     }
 
+    [Theory]
+    [InlineData("She runs.", "she", "feminine")]
+    [InlineData("He runs.", "he", "masculine")]
+    [InlineData("It runs.", "it", "neuter")]
+    [InlineData("The boy runs.", "boy", "masculine")]
+    [InlineData("My sister Anna runs.", "Anna", "feminine")]
+    [InlineData("Anna runs.", "Anna", null)]
+    public void RgTree_CarriesGenderFromTheWordsNotFromNames(string sentence, string lemma, string? gender)
+    {
+        var rg = new RgTreeBuilder().Build(Parser.Parse(sentence));
+
+        var subject = Assert.Single(rg.Subjects);
+        Assert.Equal(lemma, subject.Lemma);
+        Assert.Equal(gender, subject.Gender);
+    }
+
     [Fact]
     public void SplitsSentences_AndRecordsMood()
     {

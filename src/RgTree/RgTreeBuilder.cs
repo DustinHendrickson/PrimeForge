@@ -133,7 +133,8 @@ public class RgTreeBuilder : IRgTreeBuilder
             Definite = node.Feature("definite") == "true",
             Inherited = node.Feature("inherited") == "true",
             Headless = node.Feature("adjectiveHead") == "true" || node.PosTag == "DT",
-            Partitive = node.Feature("partitive") == "true"
+            Partitive = node.Feature("partitive") == "true",
+            Gender = NullIfEmpty(node.Feature("gender"))
         };
         if (node.PosTag == "CD") noun.Count = node.Label.ToLowerInvariant();
 
@@ -166,6 +167,7 @@ public class RgTreeBuilder : IRgTreeBuilder
                     break;
                 case "appos":
                     noun.Appositive = Noun<RgNoun>(child, sentenceId, clause);
+                    noun.Gender ??= noun.Appositive.Gender;
                     break;
                 case "compound":
                     noun.Modifiers.Add(new RgModifier { Text = child.Label, Lemma = child.Lemma, Type = "compound" });

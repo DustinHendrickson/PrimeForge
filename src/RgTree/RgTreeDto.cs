@@ -88,6 +88,13 @@ public class RgNoun
     /// <summary>"one of the cats": a part of a group, so a new individual rather than the group itself.</summary>
     public bool Partitive { get; set; }
 
+    /// <summary>
+    /// Grammatical gender from the words themselves: masculine / feminine / neuter for he / she / it and for nouns like
+    /// sister or boy; a named head takes its appositive's ("my sister Anna"). Null when the text has not said.
+    /// Pronoun resolution uses this as an agreement constraint.
+    /// </summary>
+    public string? Gender { get; set; }
+
     public bool IsProperNoun { get; set; }
     public bool IsPronoun { get; set; }
     public int Person { get; set; }
