@@ -1,0 +1,72 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>PrimeForge</RootNamespace>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="src\Program.cs" />
+    <Compile Include="src\Api\ParseController.cs" />
+    <Compile Include="src\Api\QueryController.cs" />
+    <Compile Include="src\Activation\ISpreadingActivationEngine.cs" />
+    <Compile Include="src\Activation\SpreadingActivationEngine.cs" />
+    <Compile Include="src\GraphRepository\InMemorySemanticEdgeRepository.cs" />
+    <Compile Include="src\GraphRepository\ISemanticEdgeRepository.cs" />
+    <Compile Include="src\GraphRepository\Neo4jSemanticEdgeRepository.cs" />
+    <Compile Include="src\GraphRepository\SemanticEdgeCypher.cs" />
+    <Compile Include="src\GroundingPayload\GroundingPayloadBuilder.cs" />
+    <Compile Include="src\GroundingPayload\IGroundingPayloadBuilder.cs" />
+    <Compile Include="src\Lexicon\Lexicon.cs" />
+    <Compile Include="src\Normalizer\Normalizer.cs" />
+    <Compile Include="src\Normalizer\Tokenizer.cs" />
+    <Compile Include="src\PrimeScript\IPrimeScriptRepository.cs" />
+    <Compile Include="src\PrimeScript\NsmPrimes.cs" />
+    <Compile Include="src\PrimeScript\PrimeScript.cs" />
+    <Compile Include="src\PrimeScript\PrimeScriptRepository.cs" />
+    <Compile Include="src\Provenance\IProvenanceRecorder.cs" />
+    <Compile Include="src\Provenance\ProvenanceInfo.cs" />
+    <Compile Include="src\Provenance\ProvenanceRecorder.cs" />
+    <Compile Include="src\Query\IQueryService.cs" />
+    <Compile Include="src\Query\QueryService.cs" />
+    <Compile Include="src\Reading\IReadingService.cs" />
+    <Compile Include="src\Reading\ReadingService.cs" />
+    <Compile Include="src\Reinforcement\IClock.cs" />
+    <Compile Include="src\Reinforcement\IReinforcementEngine.cs" />
+    <Compile Include="src\Reinforcement\ISemanticGraphService.cs" />
+    <Compile Include="src\Reinforcement\ReinforcementConfig.cs" />
+    <Compile Include="src\Reinforcement\ReinforcementEngine.cs" />
+    <Compile Include="src\Reinforcement\SemanticEdge.cs" />
+    <Compile Include="src\Reinforcement\SemanticGraphService.cs" />
+    <Compile Include="src\RgTree\IRgTreeBuilder.cs" />
+    <Compile Include="src\RgTree\RgTreeBuilder.cs" />
+    <Compile Include="src\RgTree\RgTreeDto.cs" />
+    <Compile Include="src\ScriptEngine\IScriptEngine.cs" />
+    <Compile Include="src\ScriptEngine\ReferentResolver.cs" />
+    <Compile Include="src\ScriptEngine\ScriptEngine.cs" />
+    <Compile Include="src\SemanticCompiler\DiscourseContext.cs" />
+    <Compile Include="src\SemanticCompiler\ISemanticCompiler.cs" />
+    <Compile Include="src\SemanticCompiler\SemanticCompiler.cs" />
+    <Compile Include="src\SemanticCompiler\SemanticModels.cs" />
+    <Compile Include="src\SyntaxParser\ISyntaxParser.cs" />
+    <Compile Include="src\SyntaxParser\PosTagger.cs" />
+    <Compile Include="src\SyntaxParser\SyntaxParser.cs" />
+    <Compile Include="src\SyntaxTreeModel\SyntaxTreeNode.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The Prime Script library: edit this file to add or change semantics -->
+    <EmbeddedResource Include="src\PrimeScript\PrimeScripts.json" LogicalName="PrimeForge.PrimeScripts.json" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Neo4j.Driver" Version="5.14.0" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <PackageReference Include="System.Text.Json" Version="8.0.0" />
+    <PackageReference Include="Swashbuckle.AspNetCore" Version="6.5.0" />
+  </ItemGroup>
+
+</Project>

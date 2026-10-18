@@ -1,0 +1,67 @@
+namespace PrimeForge.Tests;
+
+/// <summary>
+/// The whole stack (normalizer → parser → RG Tree → Prime Scripts → reinforcement) over the in-memory repository
+/// with a manual clock. Sentences are read as text, exactly as the API reads them.
+/// </summary>
+public class TestGraph
+{
+    public static readonly DateTime Start = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+    public TestGraph(ReinforcementConfig? config = null)
+    {
+        Config = config ?? new ReinforcementConfig();
+        Clock = new ManualClock(Start);
+        Engine = new ReinforcementEngine(Config, Clock);
+        Repository = new InMemorySemanticEdgeRepository(Engine);
+        Service = new SemanticGraphService(Repository, Engine, Clock, Config);
+        Activation = new SpreadingActivationEngine(Repository, Engine, Config);
+        Scripts = Shared.Scripts;
+        Compiler = new SemanticCompiler(new ScriptEngine(Clock, Scripts), Scripts);
+        Reading = new ReadingService(new Normalizer(), new SyntaxParser(new Tokenizer()), new RgTreeBuilder(), Compiler, Service,
+            new DiscourseStore(), Config);
+    }
+
+    public ReinforcementConfig Config { get; }
+    public ManualClock Clock { get; }
+    public ReinforcementEngine Engine { get; }
+    public InMemorySemanticEdgeRepository Repository { get; }
+    public SemanticGraphService Service { get; }
+    public SpreadingActivationEngine Activation { get; }
+    public PrimeScriptRepository Scripts { get; }
+    public SemanticCompiler Compiler { get; }
+    public ReadingService Reading { get; }
+
+    /// <summary>Reads text into the graph as one conversation ("t"), so referents carry across calls.</summary>
+    public Task<ReadResult> Say(string text, string sourceId = "alice", double? reliability = null, string role = "user") =>
+        Reading.ReadAsync(new ReadRequest { Text = text, SourceId = sourceId, Reliability = reliability, Role = role, ConversationId = "t" });
+
+    /// <summary>Compiles text without writing to the graph.</summary>
+    public ReadResult Compile(string text, string discourseId = "ex") => Reading.Compile(text, new DiscourseContext(discourseId));
+
+    /// <summary>Finds an edge by type and node names (names, not ids, so referents like dog#t.1 can be found as "dog").</summary>
+    public async Task<SemanticEdge?> Edge(string fromName, string type, string toName)
+    {
+        foreach (var edge in Repository.AllEdges().Where(e => e.Type == type))
+        {
+            if (await HasName(edge.FromNodeId, fromName) && await HasName(edge.ToNodeId, toName)) return edge;
+        }
+        return null;
+    }
+
+    public async Task<SemanticEdge> RequiredEdge(string fromName, string type, string toName) =>
+        await Edge(fromName, type, toName)
+        ?? throw new Xunit.Sdk.XunitException($"Missing edge {fromName} {type} {toName}. Edges:\n" + string.Join("\n", Repository.AllEdges().Select(e => e.Id)));
+
+    private async Task<bool> HasName(string nodeId, string name)
+    {
+        if (string.Equals(nodeId, SemanticNode.BuildId(name), StringComparison.Ordinal)) return true;
+        var node = await Repository.GetNodeAsync(nodeId);
+        return node != null && string.Equals(node.Name, name, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static class Shared
+    {
+        public static readonly PrimeScriptRepository Scripts = new();
+    }
+}

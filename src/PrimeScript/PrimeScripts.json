@@ -1,0 +1,1126 @@
+{
+  // PrimeForge Prime Script library.
+  // Each script: conditions (all must hold for a clause) -> actions (semantic writes).
+  // Phase 0 = operators, 1 = relations, 2 = clause links. Examples are executed by the test suite:
+  // every "expect" line must appear in the Prime Story Storage output, and no "reject" line may.
+  // Names in examples: proper nouns as written, everything else by lemma, I/you for speaker/addressee,
+  // story nodes as story:<verb>, "*" matches any name.
+  "scripts": [
+
+    // =====================================================================================
+    // Logical concepts and discourse operators (phase 0). File order is operator nesting order: first = outermost.
+    // =====================================================================================
+    {
+      "scriptId": "question_mood", "primeType": "", "category": "Discourse", "phase": 0,
+      "description": "Questions are stored as QUESTION(...) so asking something never asserts it.",
+      "conditions": [ { "test": "mood", "lemmas": [ "interrogative" ] } ],
+      "actions": [ { "operator": "QUESTION" } ],
+      "examples": [
+        { "sentence": "Is Sundance a dog?", "expect": [ "QUESTION(IS): {Sundance, dog}" ], "reject": [ "IS: {Sundance, dog}" ] },
+        { "sentence": "Can dogs and cats live together?", "expect": [ "QUESTION(CAN(LIVE)): {dog, story:live}", "QUESTION(CAN(LIVE)): {cat, story:live}" ] }
+      ]
+    },
+    {
+      "scriptId": "not_negation", "primeType": "NOT", "category": "Logical concepts", "phase": 0,
+      "description": "A negated clause wraps every relation it produces in NOT, so it is never stored as a positive fact.",
+      "conditions": [ { "test": "negated" } ],
+      "actions": [ { "operator": "NOT" } ],
+      "examples": [
+        { "sentence": "Sundance is not a cat.", "expect": [ "NOT(IS): {Sundance, cat}" ], "reject": [ "IS: {Sundance, cat}" ] },
+        { "sentence": "Dustin does not have a car.", "expect": [ "NOT(HAS): {Dustin, car}" ], "reject": [ "HAS: {Dustin, car}" ] }
+      ]
+    },
+    {
+      "scriptId": "not_negative_noun", "primeType": "NOT", "category": "Logical concepts", "phase": 0,
+      "description": "nobody / nothing / no X as an argument negates the clause.",
+      "conditions": [ { "test": "negative_noun", "role": "argument" } ],
+      "actions": [ { "operator": "NOT" } ],
+      "examples": [
+        { "sentence": "Nobody saw Sundance.", "expect": [ "NOT(SEE): {someone, Sundance}" ], "reject": [ "SEE: {someone, Sundance}" ] }
+      ]
+    },
+    {
+      "scriptId": "maybe_modal", "primeType": "MAYBE", "category": "Logical concepts", "phase": 0,
+      "description": "may / might express MAYBE.",
+      "conditions": [ { "test": "modal_prime", "lemmas": [ "MAYBE" ] } ],
+      "actions": [ { "operator": "MAYBE" } ],
+      "examples": [
+        { "sentence": "Sundance might be a wolf.", "expect": [ "MAYBE(IS): {Sundance, wolf}" ], "reject": [ "IS: {Sundance, wolf}" ] }
+      ]
+    },
+    {
+      "scriptId": "maybe_adverb", "primeType": "MAYBE", "category": "Logical concepts", "phase": 0,
+      "description": "maybe / perhaps / probably / possibly express MAYBE.",
+      "conditions": [ { "test": "adverb", "lemmas": [ "maybe", "perhaps", "probably", "possibly" ] } ],
+      "actions": [ { "operator": "MAYBE" } ],
+      "examples": [
+        { "sentence": "Maybe Sundance is a wolf.", "expect": [ "MAYBE(IS): {Sundance, wolf}" ], "reject": [ "IS: {Sundance, wolf}" ] }
+      ]
+    },
+    {
+      "scriptId": "can_modal", "primeType": "CAN", "category": "Logical concepts", "phase": 0,
+      "description": "can / could express CAN (ability or possibility).",
+      "conditions": [ { "test": "modal_prime", "lemmas": [ "CAN" ] } ],
+      "actions": [ { "operator": "CAN" } ],
+      "examples": [
+        { "sentence": "Sundance can swim.", "expect": [ "CAN(MOVE): {Sundance, story:swim}" ], "reject": [ "MOVE: {Sundance, story:swim}" ] }
+      ]
+    },
+    {
+      "scriptId": "if_condition", "primeType": "IF", "category": "Logical concepts", "phase": 0,
+      "description": "An if-clause makes both the condition and the consequence hypothetical, and links them.",
+      "conditions": [ { "test": "clause", "lemmas": [ "if" ] } ],
+      "actions": [
+        { "operator": "IF", "operatorScope": "self" },
+        { "operator": "IF", "operatorScope": "marker:if" },
+        { "createRelation": "IF", "from": "story", "to": "clause:if", "provenance": true }
+      ],
+      "examples": [
+        {
+          "sentence": "If it rains, the ground is wet.",
+          "expect": [ "IF(DESCRIPTOR): {ground, wet}", "IF: {story:be, story:rain}" ],
+          "reject": [ "DESCRIPTOR: {ground, wet}" ]
+        }
+      ]
+    },
+    {
+      "scriptId": "unless_condition", "primeType": "IF", "category": "Logical concepts", "phase": 0,
+      "description": "unless X = if not X.",
+      "conditions": [ { "test": "clause", "lemmas": [ "unless" ] } ],
+      "actions": [
+        { "operator": "IF", "operatorScope": "self" },
+        { "operator": "IF", "operatorScope": "marker:unless" },
+        { "operator": "NOT", "operatorScope": "marker:unless" },
+        { "createRelation": "IF(NOT)", "from": "story", "to": "clause:unless", "provenance": true }
+      ],
+      "examples": [
+        { "sentence": "Unless it rains, Dustin walks.", "expect": [ "IF(NOT): {story:walk, story:rain}", "IF(MOVE): {Dustin, story:walk}" ] }
+      ]
+    },
+    {
+      "scriptId": "because_clause", "primeType": "BECAUSE", "category": "Logical concepts", "phase": 2,
+      "description": "A because-clause is asserted and linked as the cause of the main clause.",
+      "conditions": [ { "test": "clause", "lemmas": [ "because", "since" ] } ],
+      "actions": [
+        { "createRelation": "BECAUSE", "from": "story", "to": "clause:because", "provenance": true },
+        { "createRelation": "BECAUSE", "from": "story", "to": "clause:since", "provenance": true }
+      ],
+      "examples": [
+        { "sentence": "Dogs bark because they are happy.", "expect": [ "BECAUSE: {story:bark, story:be}", "DESCRIPTOR: {dog, happy}" ] }
+      ]
+    },
+    {
+      "scriptId": "because_of", "primeType": "BECAUSE", "category": "Logical concepts", "phase": 2,
+      "description": "because of X names X as the cause.",
+      "conditions": [ { "test": "preposition", "lemmas": [ "because of" ] } ],
+      "actions": [ { "createRelation": "BECAUSE", "from": "story", "to": "pobj:because of", "provenance": true } ],
+      "examples": [
+        { "sentence": "Dustin stayed home because of the rain.", "expect": [ "BECAUSE: {story:stay, rain}" ] }
+      ]
+    },
+
+    // =====================================================================================
+    // Augmentor, intensifier
+    // =====================================================================================
+    {
+      "scriptId": "very_intensifier", "primeType": "VERY", "category": "Augmentor, intensifier", "phase": 0,
+      "description": "very / really / extremely wraps the descriptor of the adjective it modifies.",
+      "conditions": [ { "test": "intensifier", "lemmas": [ "very", "really", "extremely", "so", "too", "quite" ] } ],
+      "actions": [ { "operator": "VERY", "operatorScope": "intensifier" } ],
+      "examples": [
+        { "sentence": "Sundance is very big.", "expect": [ "VERY(DESCRIPTOR): {Sundance, big}" ], "reject": [ "DESCRIPTOR: {Sundance, big}" ] },
+        { "sentence": "Dustin has a very old car.", "expect": [ "VERY(DESCRIPTOR): {car, old}" ] }
+      ]
+    },
+    {
+      "scriptId": "more_comparative", "primeType": "MORE", "category": "Augmentor, intensifier",
+      "description": "X is bigger than Y / more beautiful than Y → MORE(big): {X, Y}.",
+      "conditions": [ { "test": "comparative", "value": "comparative" } ],
+      "actions": [ { "createRelation": "MORE({adjective})", "from": "adjective_owner", "to": "than", "provenance": true } ],
+      "examples": [
+        { "sentence": "Sundance is bigger than Felix.", "expect": [ "MORE(big): {Sundance, Felix}" ] },
+        { "sentence": "Sundance is more beautiful than Felix.", "expect": [ "MORE(beautiful): {Sundance, Felix}" ] }
+      ]
+    },
+    {
+      "scriptId": "more_quantity", "primeType": "MORE", "category": "Augmentor, intensifier",
+      "description": "more X as an object: a greater quantity.",
+      "conditions": [ { "test": "quantifier", "role": "object", "lemmas": [ "MORE" ] } ],
+      "actions": [ { "createRelation": "QUANTITY", "from": "matched:object", "to": "#more", "provenance": true } ],
+      "examples": [
+        { "sentence": "Dustin wants more food.", "expect": [ "QUANTITY: {food, more}", "WANT: {Dustin, food}" ] }
+      ]
+    },
+
+    // =====================================================================================
+    // Quantifiers
+    // =====================================================================================
+    {
+      "scriptId": "one_quantity", "primeType": "ONE", "category": "Quantifiers",
+      "description": "one X.",
+      "conditions": [ { "test": "quantifier", "lemmas": [ "ONE" ] } ],
+      "actions": [ { "createRelation": "QUANTITY", "from": "matched", "to": "#one", "provenance": true } ],
+      "examples": [
+        { "sentence": "Dustin has one dog.", "expect": [ "QUANTITY: {dog, one}", "HAS: {Dustin, dog}" ] },
+        { "sentence": "Sundance chased one of the cats.", "expect": [ "CHASE: {Sundance, cat}", "QUANTITY: {cat, one}" ], "reject": [ "IS: {one, one}" ] }
+      ]
+    },
+    {
+      "scriptId": "two_quantity", "primeType": "TWO", "category": "Quantifiers",
+      "description": "two X.",
+      "conditions": [ { "test": "quantifier", "lemmas": [ "TWO" ] } ],
+      "actions": [ { "createRelation": "QUANTITY", "from": "matched", "to": "#two", "provenance": true } ],
+      "examples": [ { "sentence": "Dustin has two dogs.", "expect": [ "QUANTITY: {dog, two}" ] } ]
+    },
+    {
+      "scriptId": "number_quantity", "primeType": "", "category": "Quantifiers",
+      "description": "Other numbers: QUANTITY with the number word.",
+      "conditions": [ { "test": "quantifier", "lemmas": [ "NUMBER" ] } ],
+      "actions": [ { "createRelation": "QUANTITY", "from": "matched", "to": "#{count}", "provenance": true } ],
+      "examples": [ { "sentence": "Dogs have four legs.", "expect": [ "QUANTITY: {leg, four}", "HAS: {dog, leg}" ] } ]
+    },
+    {
+      "scriptId": "some_subject", "primeType": "SOME", "category": "Quantifiers", "phase": 0,
+      "description": "Some X do Y: the relation holds for some X, not for X in general.",
+      "conditions": [ { "test": "quantifier", "role": "subject", "lemmas": [ "SOME" ] } ],
+      "actions": [ { "operator": "SOME", "operatorScope": "from:matched" } ],
+      "examples": [ { "sentence": "Some dogs have spots.", "expect": [ "SOME(HAS): {dog, spot}" ], "reject": [ "HAS: {dog, spot}" ] } ]
+    },
+    {
+      "scriptId": "some_object", "primeType": "SOME", "category": "Quantifiers",
+      "description": "some X as an object.",
+      "conditions": [ { "test": "quantifier", "role": "object", "lemmas": [ "SOME" ] } ],
+      "actions": [ { "createRelation": "QUANTITY", "from": "matched:object", "to": "#some", "provenance": true } ],
+      "examples": [ { "sentence": "Dustin ate some apples.", "expect": [ "QUANTITY: {apple, some}", "EAT: {Dustin, apple}" ] } ]
+    },
+    {
+      "scriptId": "all_subject", "primeType": "ALL", "category": "Quantifiers", "phase": 0,
+      "description": "All X do Y.",
+      "conditions": [ { "test": "quantifier", "role": "subject", "lemmas": [ "ALL" ] } ],
+      "actions": [ { "operator": "ALL", "operatorScope": "from:matched" } ],
+      "examples": [
+        { "sentence": "All dogs have legs.", "expect": [ "ALL(HAS): {dog, leg}" ] },
+        { "sentence": "Everyone knows Dustin.", "expect": [ "ALL(KNOW): {someone, Dustin}" ] }
+      ]
+    },
+    {
+      "scriptId": "many_subject", "primeType": "MUCH_MANY", "category": "Quantifiers", "phase": 0,
+      "description": "Many / much X do Y.",
+      "conditions": [ { "test": "quantifier", "role": "subject", "lemmas": [ "MANY", "MUCH" ] } ],
+      "actions": [ { "operator": "MANY", "operatorScope": "from:matched" } ],
+      "examples": [ { "sentence": "Many dogs like water.", "expect": [ "MANY(FEEL(GOOD)): {dog, water}" ] } ]
+    },
+    {
+      "scriptId": "many_object", "primeType": "MUCH_MANY", "category": "Quantifiers",
+      "description": "many / much X as an object.",
+      "conditions": [ { "test": "quantifier", "role": "object", "lemmas": [ "MANY", "MUCH" ] } ],
+      "actions": [ { "createRelation": "QUANTITY", "from": "matched:object", "to": "#many", "provenance": true } ],
+      "examples": [ { "sentence": "Dustin has many friends.", "expect": [ "QUANTITY: {friend, many}" ] } ]
+    },
+    {
+      "scriptId": "few_subject", "primeType": "LITTLE_FEW", "category": "Quantifiers", "phase": 0,
+      "description": "Few / little X do Y.",
+      "conditions": [ { "test": "quantifier", "role": "subject", "lemmas": [ "FEW", "LITTLE" ] } ],
+      "actions": [ { "operator": "FEW", "operatorScope": "from:matched" } ],
+      "examples": [ { "sentence": "Few dogs fly.", "expect": [ "FEW(MOVE): {dog, story:fly}" ] } ]
+    },
+    {
+      "scriptId": "few_object", "primeType": "LITTLE_FEW", "category": "Quantifiers",
+      "description": "few / little X as an object.",
+      "conditions": [ { "test": "quantifier", "role": "object", "lemmas": [ "FEW", "LITTLE" ] } ],
+      "actions": [ { "createRelation": "QUANTITY", "from": "matched:object", "to": "#few", "provenance": true } ],
+      "examples": [ { "sentence": "Dustin has few friends.", "expect": [ "QUANTITY: {friend, few}" ] } ]
+    },
+
+    // =====================================================================================
+    // Mental predicates
+    // =====================================================================================
+    {
+      "scriptId": "think_content", "primeType": "THINK", "category": "Mental predicates", "phase": 0,
+      "description": "X thinks (that) P: P is stored as THINK(...), not as fact.",
+      "conditions": [ { "test": "verb_prime", "lemmas": [ "THINK" ] }, { "test": "clause", "value": "ccomp" } ],
+      "actions": [
+        { "setStoryPrime": "THINK" },
+        { "operator": "THINK", "operatorScope": "content" },
+        { "createRelation": "THINK", "from": "subject", "to": "clause:ccomp", "provenance": true }
+      ],
+      "examples": [
+        {
+          "sentence": "Dustin thinks Sundance is a dog.",
+          "expect": [ "THINK: {Dustin, story:be}", "THINK(IS): {Sundance, dog}" ],
+          "reject": [ "IS: {Sundance, dog}" ]
+        },
+        { "sentence": "I think that Sundance is big.", "expect": [ "THINK(DESCRIPTOR): {Sundance, big}", "THINK: {I, story:be}" ] }
+      ]
+    },
+    {
+      "scriptId": "think_about", "primeType": "THINK", "category": "Mental predicates",
+      "description": "X thinks about Y.",
+      "conditions": [ { "test": "verb_prime", "lemmas": [ "THINK" ] }, { "test": "preposition", "lemmas": [ "about", "of" ] } ],
+      "actions": [ { "setStoryPrime": "THINK" }, { "createRelation": "THINK", "from": "subject", "to": "matched_pobj", "provenance": true } ],
+      "examples": [ { "sentence": "Dustin thinks about Sundance.", "expect": [ "THINK: {Dustin, Sundance}" ] } ]
+    },
+    {
+      "scriptId": "know_content", "primeType": "KNOW", "category": "Mental predicates",
+      "description": "X knows (that) P: KNOW is factive, so P is also asserted.",
+      "conditions": [ { "test": "verb_prime", "lemmas": [ "KNOW" ] }, { "test": "clause", "value": "ccomp" } ],
+      "actions": [ { "setStoryPrime": "KNOW" }, { "createRelation": "KNOW", "from": "subject", "to": "clause:ccomp", "provenance": true } ],
+      "examples": [ { "sentence": "Dustin knows that Sundance is a dog.", "expect": [ "KNOW: {Dustin, story:be}", "IS: {Sundance, dog}" ] } ]
+    },
+    {
+      "scriptId": "know_intransitive", "primeType": "KNOW", "category": "Mental predicates",
+      "description": "X knows (with nothing said about what).",
+      "conditions": [ { "test": "verb_prime", "lemmas": [ "KNOW" ] }, { "test": "transitive", "negate": true }, { "test": "has_role", "role": "clause", "negate": true } ],
+      "actions": [ { "setStoryPrime": "KNOW" }, { "createRelation": "KNOW", "from": "subject", "to": "story", "provenance": true } ],
+      "examples": [ { "sentence": "Nobody knows.", "expect": [ "NOT(KNOW): {someone, story:know}" ] } ]
+    },
+    {
+      "scriptId": "know_object", "primeType": "KNOW", "category": "Mental predicates",
+      "description": "X knows Y.",
+      "conditions": [ { "test": "verb_prime", "lemmas": [ "KNOW" ] }, { "test": "transitive" } ],
+      "actions": [ { "setStoryPrime": "KNOW" }, { "createRelation": "KNOW", "from": "subject", "to": "object", "provenance": true } ],
+      "examples": [ { "sentence": "Dustin knows Felix.", "expect": [ "KNOW: {Dustin, Felix}" ] } ]
+    },
+    {
+      "scriptId": "want_object", "primeType": "WANT", "category": "Mental predicates",
+      "description": "X wants Y.",
+      "conditions": [ { "test": "verb_prime", "lemmas": [ "WANT" ] }, { "test": "transitive" } ],
+      "actions": [ { "setStoryPrime": "WANT" }, { "createRelation": "WANT", "from": "subject", "to": "object", "provenance": true } ],
+      "examples": [ { "sentence": "Dustin wants an apple.", "expect": [ "WANT: {Dustin, apple}" ] } ]
+    },
+    {
+      "scriptId": "want_infinitive", "primeType": "WANT", "category": "Mental predicates", "phase": 0,
+      "description": "X wants to do P: P is stored as WANT(...).",
+      "conditions": [ { "test": "verb_prime", "lemmas": [ "WANT" ] }, { "test": "clause", "value": "xcomp" } ],
+      "actions": [
+        { "setStoryPrime": "WANT" },
+        { "operator": "WANT", "operatorScope": "content" },
+        { "createRelation": "WANT", "from": "subject", "to": "clause:xcomp", "provenance": true }
+      ],
+      "examples": [
+        { "sentence": "Dustin wants to eat an apple.", "expect": [ "WANT: {Dustin, story:eat}", "WANT(EAT): {Dustin, apple}" ], "reject": [ "EAT: {Dustin, apple}" ] }
+      ]
+    },
+    {
+      "scriptId": "dont_want", "primeType": "DONT_WANT", "category": "Mental predicates", "phase": 0,
+      "description": "X doesn't want Y / to do P (a prime of its own, not NOT(WANT)).",
+      "overrides": [ "want_object", "want_infinitive", "not_negation" ],
+      "conditions": [ { "test": "verb_prime", "lemmas": [ "WANT" ] }, { "test": "negated" } ],
+      "actions": [
+        { "setStoryPrime": "DONT_WANT" },
+        { "operator": "DONT_WANT", "operatorScope": "content" },
+        { "createRelation": "DONT_WANT", "from": "subject", "to": "object", "provenance": true },
+        { "createRelation": "DONT_WANT", "from": "subject", "to": "clause:xcomp", "provenance": true }
+      ],
+      "examples": [
+        { "sentence": "Dustin does not want an apple.", "expect": [ "DONT_WANT: {Dustin, apple}" ], "reject": [ "NOT(WANT): {Dustin, apple}", "WANT: {Dustin, apple}" ] },
+        { "sentence": "Sundance doesn't want to swim.", "expect": [ "DONT_WANT: {Sundance, story:swim}", "DONT_WANT(MOVE): {Sundance, story:swim}" ] }
+      ]
+    },
+    {
+      "scriptId": "feel_adjective", "primeType": "FEEL", "category": "Mental predicates",
+      "description": "X feels <adjective>.",
+      "conditions": [ { "test": "verb_lemma", "lemmas": [ "feel" ] }, { "test": "has_role", "role": "adjective" } ],
+      "actions": [ { "setStoryPrime": "FEEL" }, { "createRelation": "FEEL", "from": "subject", "to": "adjective", "provenance": true } ],
+      "examples": [ { "sentence": "Dustin feels sad.", "expect": [ "FEEL: {Dustin, sad}" ] } ]
+    },
+    {
+      "scriptId": "feel_object", "primeType": "FEEL", "category": "Mental predicates",
+      "description": "X feels Y.",
+      "conditions": [ { "test": "verb_lemma", "lemmas": [ "feel" ] }, { "test": "transitive" } ],
+      "actions": [ { "setStoryPrime": "FEEL" }, { "createRelation": "FEEL", "from": "subject", "to": "object", "provenance": true } ],
+      "examples": [ { "sentence": "Dustin felt the rain.", "expect": [ "FEEL: {Dustin, rain}" ] } ]
+    },
+    {
+      "scriptId": "feel_good", "primeType": "FEEL", "category": "Mental predicates",
+      "description": "like / enjoy: X feels something good towards Y.",
+      "conditions": [ { "test": "verb_lemma", "lemmas": [ "like", "enjoy" ] } ],
+      "actions": [ { "setStoryPrime": "FEEL" }, { "createRelation": "FEEL(GOOD)", "from": "subject", "to": "object_or_story", "provenance": true } ],
+      "examples": [ { "sentence": "Dustin likes dogs.", "expect": [ "FEEL(GOOD): {Dustin, dog}" ] } ]
+    },
+    {
+      "scriptId": "feel_very_good", "primeType": "FEEL", "category": "Mental predicates",
+      "description": "love: X feels something very good towards Y.",
+      "conditions": [ { "test": "verb_lemma", "lemmas": [ "love" ] } ],
+      "actions": [ { "setStoryPrime": "FEEL" }, { "createRelation": "FEEL(GOOD)", "wrap": "VERY", "from": "subject", "to": "object_or_story", "provenance": true } ],
+      "examples": [ { "sentence": "Dustin loves Sundance.", "expect": [ "VERY(FEEL(GOOD)): {Dustin, Sundance}" ] } ]
+    },
+    {
+      "scriptId": "feel_bad", "primeType": "FEEL", "category": "Mental predicates",
+      "description": "hate / fear / worry: X feels something bad towards Y.",
+      "conditions": [ { "test": "verb_lemma", "lemmas": [ "hate", "fear", "worry" ] } ],
+      "actions": [ { "setStoryPrime": "FEEL" }, { "createRelation": "FEEL(BAD)", "from": "subject", "to": "object_or_story", "provenance": true } ],
+      "examples": [ { "sentence": "Felix hates water.", "expect": [ "FEEL(BAD): {Felix, water}" ] } ]
+    },
+    {
+      "scriptId": "see_object", "primeType": "SEE", "category": "Mental predicates",
+      "description": "X sees / watches / notices Y; X looks at Y.",
+      "conditions": [ { "test": "verb_prime", "lemmas": [ "SEE" ] } ],
+      "actions": [
+        { "setStoryPrime": "SEE" },
+        { "createRelation": "SEE", "from": "subject", "to": "object", "provenance": true },
+        { "createRelation": "SEE", "from": "subject", "to": "pobj:at", "provenance": true },
+        { "createRelation": "SEE", "from": "subject", "to": "clause:ccomp", "provenance": true }
+      ],
+      "examples": [
+        { "sentence": "Dustin saw the dog.", "expect": [ "SEE: {Dustin, dog}" ] },
+        { "sentence": "Dustin looked at Sundance.", "expect": [ "SEE: {Dustin, Sundance}" ] },
+        { "sentence": "Someone saw Sundance.", "expect": [ "SEE: {someone, Sundance}" ] }
+      ]
+    },
+    {
+      "scriptId": "hear_object", "primeType": "HEAR", "category": "Mental predicates",
+      "description": "X hears Y; X listens to Y.",
+      "conditions": [ { "test": "verb_prime", "lemmas": [ "HEAR" ] } ],
+      "actions": [
+        { "setStoryPrime": "HEAR" },
+        { "createRelation": "HEAR", "from": "subject", "to": "object", "provenance": true },
+        { "createRelation": "HEAR", "from": "subject", "to": "pobj:to", "provenance": true }
+      ],
+      "examples": [
+        { "sentence": "Dustin heard a bird.", "expect": [ "HEAR: {Dustin, bird}" ] },
+        { "sentence": "Sundance listens to Dustin.", "expect": [ "HEAR: {Sundance, Dustin}" ] }
+      ]
+    },
+
+    // =====================================================================================
+    // Speech
+    // =====================================================================================
+    {
+      "scriptId": "say_content", "primeType": "SAY", "category": "Speech", "phase": 0,
+      "description": "X says (that) P: P is reported as SAY(...), not asserted.",
+      "conditions": [ { "test": "verb_prime", "lemmas": [ "SAY" ] }, { "test": "clause", "value": "ccomp" } ],
+      "actions": [
+        { "setStoryPrime": "SAY" },
+        { "operator": "SAY", "operatorScope": "content" },
+        { "createRelation": "SAY", "from": "subject", "to": "clause:ccomp", "provenance": true }
+      ],
+      "examples": [
+        {
+          "sentence": "Dustin said that Sundance is good.",
+          "expect": [ "SAY: {Dustin, story:be}", "SAY(DESCRIPTOR): {Sundance, good}" ],
+          "reject": [ "DESCRIPTOR: {Sundance, good}" ]
+        },
+        { "sentence": "I am tired, said the boy.", "expect": [ "SAY: {boy, story:be}", "SAY(DESCRIPTOR): {boy, tired}" ], "reject": [ "SAY(DESCRIPTOR): {I, tired}" ] }
+      ]
+    },
+    {
+      "scriptId": "say_object", "primeType": "SAY", "category": "Speech",
+      "description": "X says / tells Y (words, a story); X talks to / about Y.",
+      "conditions": [ { "test": "verb_prime", "lemmas": [ "SAY" ] } ],
+      "actions": [
+        { "setStoryPrime": "SAY" },
+        { "createRelation": "SAY", "from": "subject", "to": "object", "provenance": true },
+        { "createRelation": "SAY", "from": "subject", "to": "pobj:about", "provenance": true }
+      ],
+      "examples": [
+        { "sentence": "Dustin told Felix a story.", "expect": [ "SAY: {Dustin, story}", "RECIPIENT: {story:tell, Felix}" ] },
+        { "sentence": "Dustin talked about Sundance.", "expect": [ "SAY: {Dustin, Sundance}" ] }
+      ]
+    },
+    {
+      "scriptId": "words_kind", "lexical": true, "primeType": "WORDS", "category": "Speech",
+      "description": "word, name, sentence, language... are kinds of WORDS.",
+      "conditions": [ { "test": "noun_class", "role": "any", "value": "words" } ],
+      "actions": [ { "createRelation": "KIND", "from": "matched_typical", "to": "#words", "provenance": true } ],
+      "examples": [ { "sentence": "Dustin said a word.", "expect": [ "KIND: {word, words}", "SAY: {Dustin, word}" ] } ]
+    },
+    {
+      "scriptId": "true_content", "primeType": "TRUE", "category": "Speech",
+      "description": "It is true that P: P is asserted and marked TRUE.",
+      "conditions": [ { "test": "adjective", "role": "complement", "lemmas": [ "true" ] }, { "test": "clause", "value": "ccomp" } ],
+      "actions": [ { "createRelation": "TRUE", "from": "story", "to": "clause:ccomp", "provenance": true } ],
+      "examples": [ { "sentence": "It is true that Sundance is a dog.", "expect": [ "TRUE: {story:be, story:be}", "IS: {Sundance, dog}" ] } ]
+    },
+    {
+      "scriptId": "true_descriptor", "primeType": "TRUE", "category": "Speech",
+      "description": "X is true / real / false (false = NOT true).",
+      "conditions": [ { "test": "adjective_prime", "role": "any", "lemmas": [ "true" ] } ],
+      "actions": [ { "createDescriptor": "adjective_owner", "desc": "prime", "provenance": true } ],
+      "examples": [
+        { "sentence": "The story is true.", "expect": [ "DESCRIPTOR: {story, true}" ] },
+        { "sentence": "The story is false.", "expect": [ "NOT(DESCRIPTOR): {story, true}" ] }
+      ]
+    },
+
+    // =====================================================================================
+    // Actions, events, movement
+    // =====================================================================================
+    {
+      "scriptId": "do_action", "primeType": "DO", "category": "Actions, events, movement",
+      "description": "Ordinary action verbs: X <verb>s Y (or the event itself when there is no object).",
+      "conditions": [ { "test": "verb_prime", "lemmas": [ "DO" ] } ],
+      "actions": [ { "setStoryPrime": "DO" }, { "createRelation": "{verb}", "from": "subject", "to": "object_or_story", "provenance": true } ],
+      "examples": [
+        { "sentence": "Sundance chased a cat.", "expect": [ "CHASE: {Sundance, cat}", "IS: {cat, cat}" ] },
+        { "sentence": "Dustin did something.", "expect": [ "DO: {Dustin, something}" ] }
+      ]
+    },
+    {
+      "scriptId": "happen_event", "primeType": "HAPPEN", "category": "Actions, events, movement",
+      "description": "Something happens (to X).",
+      "conditions": [ { "test": "verb_prime", "lemmas": [ "HAPPEN" ] } ],
+      "actions": [
+        { "setStoryPrime": "HAPPEN" },
+        { "createRelation": "HAPPEN", "from": "story", "to": "pobj:to", "provenance": true },
+        { "createRelation": "HAPPEN", "from": "subject", "to": "story", "provenance": true }
+      ],
+      "examples": [ { "sentence": "Something happened to Dustin.", "expect": [ "HAPPEN: {story:happen, Dustin}", "HAPPEN: {something, story:happen}" ] } ]
+    },
+    {
+      "scriptId": "move_motion", "primeType": "MOVE", "category": "Actions, events, movement",
+      "description": "Motion verbs: X moves; to / into → MOVE_TO; from / out of → MOVE_FROM.",
+      "conditions": [ { "test": "verb_prime", "lemmas": [ "MOVE" ] } ],
+      "actions": [
+        { "setStoryPrime": "MOVE" },
+        { "createRelation": "MOVE", "from": "subject", "to": "story", "provenance": true },
+        { "createRelation": "MOVE_TO", "from": "subject", "to": "pobj:to,into,onto,toward,towards", "provenance": true },
+        { "createRelation": "MOVE_FROM", "from": "subject", "to": "pobj:from,out of", "provenance": true },
+        { "createRelation": "MOVE", "from": "subject", "to": "object", "provenance": true }
+      ],
+      "examples": [
+        { "sentence": "Sundance walked to the park.", "expect": [ "MOVE: {Sundance, story:walk}", "MOVE_TO: {Sundance, park}" ] },
+        { "sentence": "Dustin moved the box.", "expect": [ "MOVE: {Dustin, box}" ] }
+      ]
+    },
+    {
+      "scriptId": "touch_contact", "primeType": "TOUCH", "category": "Space",
+      "description": "Contact verbs: X touches Y (kick, hit, kiss... also record the specific verb).",
+      "conditions": [ { "test": "verb_prime", "lemmas": [ "TOUCH" ] }, { "test": "transitive" } ],
+      "actions": [
+        { "setStoryPrime": "TOUCH" },
+        { "createRelation": "TOUCH", "from": "subject", "to": "object", "provenance": true },
+        { "createRelation": "{verb}", "from": "subject", "to": "object", "provenance": true }
+      ],
+      "examples": [
+        { "sentence": "Dustin touched the dog.", "expect": [ "TOUCH: {Dustin, dog}" ] },
+        { "sentence": "Dustin kicked the ball.", "expect": [ "TOUCH: {Dustin, ball}", "KICK: {Dustin, ball}" ] }
+      ]
+    },
+    {
+      "scriptId": "on_surface", "primeType": "TOUCH", "category": "Space",
+      "description": "X is on Y = on(thing, surface): X is above Y and touching it.",
+      "conditions": [ { "test": "preposition", "role": "verb", "lemmas": [ "on", "onto", "upon", "on top of" ] } ],
+      "actions": [
+        { "createRelation": "on(thing, surface)", "from": "subject", "to": "matched_pobj", "provenance": true },
+        { "createRelation": "ABOVE", "from": "subject", "to": "matched_pobj", "provenance": true },
+        { "createRelation": "TOUCH", "from": "subject", "to": "matched_pobj", "provenance": true }
+      ],
+      "examples": [
+        { "sentence": "The cup is on the table.", "expect": [ "on(thing, surface): {cup, table}", "ABOVE: {cup, table}", "TOUCH: {cup, table}" ] }
+      ]
+    },
+
+    // =====================================================================================
+    // Location, existence, specification
+    // =====================================================================================
+    {
+      "scriptId": "is_noun_complement", "primeType": "BE_SOMEONE_SOMETHING", "category": "Location, existence, specification",
+      "description": "X is (a) Y: specification / classification of an individual.",
+      "conditions": [ { "test": "verb_is", "complementIsNoun": true } ],
+      "actions": [ { "createRelation": "IS", "from": "subject", "to": "complement", "provenance": true } ],
+      "examples": [
+        { "sentence": "Dustin is human.", "expect": [ "IS: {Dustin, human}" ] },
+        { "sentence": "Sundance is a dog.", "expect": [ "IS: {Sundance, dog}" ] },
+        { "sentence": "Dustin is human, he has brown hair.", "expect": [ "IS: {Dustin, human}", "HAS: {Dustin, hair}", "DESCRIPTOR: {hair, brown}" ] }
+      ]
+    },
+    {
+      "scriptId": "apposition", "primeType": "BE_SOMEONE_SOMETHING", "category": "Location, existence, specification",
+      "description": "my sister Anna / a dog named Rex: the named individual IS the described kind.",
+      "conditions": [ { "test": "appositive", "role": "any" } ],
+      "actions": [ { "createRelation": "IS", "from": "appositive_head", "to": "appositive", "provenance": true } ],
+      "examples": [
+        { "sentence": "My sister Anna lives in Ohio.", "expect": [ "IS: {Anna, sister}", "HAS: {I, Anna}", "LIVE: {Anna, story:live}" ] },
+        { "sentence": "Dustin has an old dog named Rex.", "expect": [ "IS: {Rex, dog}", "HAS: {Dustin, Rex}", "DESCRIPTOR: {Rex, old}" ], "reject": [ "DESCRIPTOR: {dog, old}" ] }
+      ]
+    },
+    {
+      "scriptId": "kind_generic", "primeType": "KIND", "category": "Relational substantives",
+      "description": "A dog is an animal / Dogs are animals: a kind-to-kind statement is KIND, not IS.",
+      "overrides": [ "is_noun_complement" ],
+      "conditions": [
+        { "test": "verb_is", "complementIsNoun": true },
+        { "test": "scope", "role": "subject", "value": "Typical" },
+        { "test": "scope", "role": "complement", "value": "Typical" }
+      ],
+      "actions": [ { "createRelation": "KIND", "from": "subject", "to": "complement", "provenance": true } ],
+      "examples": [
+        { "sentence": "A dog is an animal.", "expect": [ "KIND: {dog, animal}" ], "reject": [ "IS: {dog, animal}" ] },
+        { "sentence": "Dogs are animals.", "expect": [ "KIND: {dog, animal}" ] }
+      ]
+    },
+    {
+      "scriptId": "kind_of", "primeType": "KIND", "category": "Relational substantives",
+      "description": "X is a kind / type / sort of Y.",
+      "overrides": [ "is_noun_complement", "kind_generic", "possession_of" ],
+      "conditions": [ { "test": "verb_is" }, { "test": "of_phrase", "role": "complement", "lemmas": [ "kind", "type", "sort" ] } ],
+      "actions": [ { "createRelation": "KIND", "from": "subject", "to": "of_object", "provenance": true } ],
+      "examples": [ { "sentence": "A dog is a kind of animal.", "expect": [ "KIND: {dog, animal}" ], "reject": [ "IS: {dog, kind}", "KIND: {dog, kind}" ] } ]
+    },
+    {
+      "scriptId": "be_somewhere", "primeType": "BE_SOMEWHERE", "category": "Location, existence, specification",
+      "description": "X is <in/on/at/under/near...> Y: X is somewhere.",
+      "conditions": [
+        { "test": "verb_is" },
+        { "test": "preposition", "role": "verb", "lemmas": [ "in", "inside", "within", "into", "on", "onto", "upon", "at", "under", "below", "beneath", "underneath", "above", "over", "near", "beside", "by", "next to", "close to", "far from", "far away from", "behind", "between", "among", "around", "in front of", "on top of", "outside", "inside of", "on the side of", "across", "along", "against" ] }
+      ],
+      "actions": [ { "createRelation": "BE_SOMEWHERE", "from": "subject", "to": "matched_pobj", "provenance": true } ],
+      "examples": [ { "sentence": "The cup is on the table.", "expect": [ "BE_SOMEWHERE: {cup, table}" ] } ]
+    },
+    {
+      "scriptId": "there_is_somewhere", "primeType": "THERE_IS", "category": "Location, existence, specification",
+      "description": "There is X <somewhere>.",
+      "overrides": [ "there_is" ],
+      "conditions": [ { "test": "existential" }, { "test": "has_role", "role": "pobj" } ],
+      "actions": [ { "createRelation": "THERE_IS", "from": "subject", "to": "matched", "provenance": true } ],
+      "examples": [ { "sentence": "There is a dog in the garden.", "expect": [ "THERE_IS: {dog, garden}", "INSIDE: {dog, garden}" ] } ]
+    },
+    {
+      "scriptId": "there_is", "primeType": "THERE_IS", "category": "Location, existence, specification",
+      "description": "There is X.",
+      "conditions": [ { "test": "existential" } ],
+      "actions": [ { "createRelation": "THERE_IS", "from": "subject", "to": "#world", "provenance": true } ],
+      "examples": [ { "sentence": "There is a problem.", "expect": [ "THERE_IS: {problem, world}" ] } ]
+    },
+    {
+      "scriptId": "exist_verb", "primeType": "THERE_IS", "category": "Location, existence, specification",
+      "description": "X exists.",
+      "conditions": [ { "test": "verb_lemma", "lemmas": [ "exist" ] } ],
+      "actions": [ { "createRelation": "THERE_IS", "from": "subject", "to": "#world", "provenance": true } ],
+      "examples": [ { "sentence": "Ghosts do not exist.", "expect": [ "NOT(THERE_IS): {ghost, world}" ], "reject": [ "THERE_IS: {ghost, world}" ] } ]
+    },
+
+    // =====================================================================================
+    // Possession
+    // =====================================================================================
+    {
+      "scriptId": "has_possession", "primeType": "MINE", "category": "Possession",
+      "description": "X has / owns Y.",
+      "conditions": [ { "test": "verb_has", "objectIsThing": true } ],
+      "actions": [ { "createRelation": "HAS", "from": "subject", "to": "object", "provenance": true } ],
+      "examples": [
+        { "sentence": "Dustin has a dog.", "expect": [ "HAS: {Dustin, dog}", "IS: {dog, dog}" ] },
+        { "sentence": "Dustin has brown hair.", "expect": [ "HAS: {Dustin, hair}", "DESCRIPTOR: {hair, brown}" ] }
+      ]
+    },
+    {
+      "scriptId": "possessive_s", "primeType": "MINE", "category": "Possession",
+      "description": "X's Y / my Y: X has Y.",
+      "conditions": [ { "test": "possessor", "role": "any" } ],
+      "actions": [ { "createRelation": "HAS", "from": "possessor", "to": "possessed", "provenance": true } ],
+      "examples": [
+        { "sentence": "Dustin's dog is very big.", "expect": [ "HAS: {Dustin, dog}", "VERY(DESCRIPTOR): {dog, big}" ] },
+        { "sentence": "My dog is brown.", "expect": [ "HAS: {I, dog}", "DESCRIPTOR: {dog, brown}" ] }
+      ]
+    },
+    {
+      "scriptId": "is_mine", "primeType": "MINE", "category": "Possession",
+      "description": "X is mine / yours: the owner has X.",
+      "overrides": [ "is_noun_complement" ],
+      "conditions": [ { "test": "verb_is" }, { "test": "possessive_complement" } ],
+      "actions": [ { "createRelation": "HAS", "from": "possessive_owner", "to": "subject", "provenance": true } ],
+      "examples": [ { "sentence": "The book is mine.", "expect": [ "HAS: {I, book}" ], "reject": [ "IS: {book, I}" ] } ]
+    },
+    {
+      "scriptId": "possession_of", "primeType": "MINE", "category": "Possession",
+      "description": "the Y of X: Y belongs to X.",
+      "conditions": [ { "test": "of_phrase", "role": "any" } ],
+      "actions": [ { "createRelation": "POSSESSION_OF", "from": "of_head", "to": "of_object", "provenance": true } ],
+      "examples": [ { "sentence": "The leg of the dog is long.", "expect": [ "POSSESSION_OF: {leg, dog}", "DESCRIPTOR: {leg, long}" ] } ]
+    },
+
+    // =====================================================================================
+    // Relational substantives
+    // =====================================================================================
+    {
+      "scriptId": "part_of", "primeType": "PART", "category": "Relational substantives",
+      "description": "X is (a) part of Y.",
+      "overrides": [ "is_noun_complement", "possession_of" ],
+      "conditions": [ { "test": "verb_is" }, { "test": "of_phrase", "role": "complement", "lemmas": [ "part", "piece" ] } ],
+      "actions": [ { "createRelation": "PART", "from": "subject", "to": "of_object", "provenance": true } ],
+      "examples": [ { "sentence": "The wheel is part of the car.", "expect": [ "PART: {wheel, car}" ], "reject": [ "IS: {wheel, part}" ] } ]
+    },
+    {
+      "scriptId": "part_have_body", "primeType": "PART", "category": "Relational substantives",
+      "description": "X has <body part>: the body part is PART of X.",
+      "conditions": [ { "test": "verb_has" }, { "test": "noun_class", "role": "object", "value": "body_part" } ],
+      "actions": [ { "createRelation": "PART", "from": "matched", "to": "subject", "provenance": true } ],
+      "examples": [ { "sentence": "Dogs have four legs.", "expect": [ "PART: {leg, dog}" ] } ]
+    },
+    {
+      "scriptId": "part_of_phrase", "primeType": "PART", "category": "Relational substantives",
+      "description": "the <body part> of X: PART of X.",
+      "conditions": [ { "test": "noun_class", "role": "any", "value": "body_part" }, { "test": "of_phrase", "role": "any" } ],
+      "actions": [ { "createRelation": "PART", "from": "of_head", "to": "of_object", "provenance": true } ],
+      "examples": [ { "sentence": "The leg of the dog is long.", "expect": [ "PART: {leg, dog}" ] } ]
+    },
+
+    // =====================================================================================
+    // Substantives
+    // =====================================================================================
+    {
+      "scriptId": "i_speaker", "lexical": true, "primeType": "I", "category": "Substantives",
+      "description": "I / me / my refer to the speaker, who is someone.",
+      "conditions": [ { "test": "deixis", "role": "any", "value": "speaker" } ],
+      "actions": [ { "createRelation": "KIND", "from": "@speaker", "to": "#someone", "provenance": true } ],
+      "examples": [ { "sentence": "I have a dog.", "expect": [ "KIND: {I, someone}", "HAS: {I, dog}" ] } ]
+    },
+    {
+      "scriptId": "you_addressee", "lexical": true, "primeType": "YOU", "category": "Substantives",
+      "description": "you refers to the addressee, who is someone.",
+      "conditions": [ { "test": "deixis", "role": "any", "value": "addressee" } ],
+      "actions": [ { "createRelation": "KIND", "from": "@addressee", "to": "#someone", "provenance": true } ],
+      "examples": [ { "sentence": "You are kind.", "expect": [ "KIND: {you, someone}", "DESCRIPTOR: {you, kind}" ] } ]
+    },
+    {
+      "scriptId": "someone_person", "lexical": true, "primeType": "SOMEONE", "category": "Substantives",
+      "description": "Person nouns (man, friend, teacher...) are kinds of someone.",
+      "conditions": [ { "test": "noun_class", "role": "any", "value": "person" } ],
+      "actions": [ { "createRelation": "KIND", "from": "matched_typical", "to": "#someone", "provenance": true } ],
+      "examples": [
+        { "sentence": "The man is tall.", "expect": [ "KIND: {man, someone}", "DESCRIPTOR: {man, tall}" ] },
+        { "sentence": "The teacher saw Sundance.", "expect": [ "KIND: {teacher, someone}", "SEE: {teacher, Sundance}" ] }
+      ]
+    },
+    {
+      "scriptId": "something_thing", "lexical": true, "primeType": "SOMETHING", "category": "Substantives",
+      "description": "Other common nouns name kinds of something.",
+      "conditions": [ { "test": "common_noun", "role": "argument", "lemmas": [ "person", "kind", "part", "words" ] } ],
+      "actions": [ { "createRelation": "KIND", "from": "matched_typical", "to": "#something", "provenance": true } ],
+      "examples": [ { "sentence": "Dustin has a ball.", "expect": [ "KIND: {ball, something}" ] } ]
+    },
+    {
+      "scriptId": "people_many_someone", "lexical": true, "primeType": "PEOPLE", "category": "Substantives",
+      "description": "people = many someones.",
+      "conditions": [ { "test": "noun_lemma", "role": "any", "lemmas": [ "people" ] } ],
+      "actions": [ { "createRelation": "KIND", "wrap": "MANY", "from": "matched_typical", "to": "#someone", "provenance": true } ],
+      "examples": [ { "sentence": "People are good.", "expect": [ "MANY(KIND): {people, someone}", "DESCRIPTOR: {people, good}" ] } ]
+    },
+    {
+      "scriptId": "body_part", "lexical": true, "primeType": "BODY", "category": "Substantives",
+      "description": "Body-part nouns are PART of a body.",
+      "conditions": [ { "test": "noun_class", "role": "any", "value": "body_part" } ],
+      "actions": [ { "createRelation": "PART", "from": "matched_typical", "to": "#body", "provenance": true } ],
+      "examples": [ { "sentence": "Dustin has brown hair.", "expect": [ "PART: {hair, body}" ] } ]
+    },
+
+    // =====================================================================================
+    // Determiners
+    // =====================================================================================
+    {
+      "scriptId": "this_deictic", "primeType": "THIS", "category": "Determiners",
+      "description": "this / that X: the story points at a specific, present referent.",
+      "conditions": [ { "test": "determiner", "role": "any", "value": "demonstrative" } ],
+      "actions": [ { "createRelation": "THIS", "from": "story", "to": "matched", "provenance": true } ],
+      "examples": [ { "sentence": "This dog is big.", "expect": [ "THIS: {story:be, dog}", "DESCRIPTOR: {dog, big}" ] } ]
+    },
+    {
+      "scriptId": "the_same_as", "primeType": "THE_SAME", "category": "Determiners",
+      "description": "X is the same as Y.",
+      "conditions": [ { "test": "preposition", "lemmas": [ "the same as" ] } ],
+      "actions": [ { "createRelation": "SAME", "from": "subject", "to": "matched_pobj", "provenance": true } ],
+      "examples": [ { "sentence": "Sundance is the same as Max.", "expect": [ "SAME: {Sundance, Max}" ] } ]
+    },
+    {
+      "scriptId": "the_same_subjects", "primeType": "THE_SAME", "category": "Determiners",
+      "description": "X and Y are the same.",
+      "overrides": [ "is_noun_complement" ],
+      "conditions": [ { "test": "verb_is" }, { "test": "noun_lemma", "role": "complement", "lemmas": [ "same" ] } ],
+      "actions": [ { "createRelation": "SAME", "from": "first_subject", "to": "other_subjects", "provenance": true } ],
+      "examples": [ { "sentence": "Sundance and Max are the same.", "expect": [ "SAME: {Sundance, Max}" ], "reject": [ "IS: {Sundance, same}" ] } ]
+    },
+    {
+      "scriptId": "other_another", "primeType": "OTHER", "category": "Determiners",
+      "description": "another / other X: a different individual of the same kind.",
+      "conditions": [ { "test": "quantifier", "role": "any", "lemmas": [ "OTHER" ] } ],
+      "actions": [ { "createRelation": "OTHER", "from": "matched", "to": "previous_same_lemma", "provenance": true } ],
+      "examples": [ { "sentence": "Dustin has a dog. Dustin wants another dog.", "expect": [ "OTHER: {dog, dog}", "WANT: {Dustin, dog}" ] } ]
+    },
+    {
+      "scriptId": "other_different", "primeType": "OTHER", "category": "Determiners",
+      "description": "X is different from Y.",
+      "conditions": [ { "test": "adjective", "role": "complement", "lemmas": [ "different" ] } ],
+      "actions": [ { "createRelation": "OTHER", "from": "subject", "to": "pobj:from", "provenance": true } ],
+      "examples": [ { "sentence": "A cat is different from a dog.", "expect": [ "OTHER: {cat, dog}" ] } ]
+    },
+
+    // =====================================================================================
+    // Evaluators and descriptors
+    // =====================================================================================
+    {
+      "scriptId": "adjective_complement", "primeType": "", "category": "Descriptors",
+      "description": "X is <adjective>.",
+      "conditions": [ { "test": "has_role", "role": "adjective" } ],
+      "actions": [ { "createDescriptor": "subject", "desc": "adjective", "provenance": true } ],
+      "examples": [ { "sentence": "Sundance is happy.", "expect": [ "DESCRIPTOR: {Sundance, happy}" ] } ]
+    },
+    {
+      "scriptId": "hair_color_descriptor", "primeType": "", "category": "Descriptors",
+      "description": "<adjective> X: the adjective describes X (brown hair).",
+      "conditions": [ { "test": "adjective", "role": "modifier" } ],
+      "actions": [ { "createDescriptor": "adjective_owner", "desc": "modifier", "provenance": true } ],
+      "examples": [
+        { "sentence": "Dustin has brown hair.", "expect": [ "DESCRIPTOR: {hair, brown}" ] },
+        { "sentence": "Sundance is a great dog.", "expect": [ "DESCRIPTOR: {Sundance, great}", "IS: {Sundance, dog}" ], "reject": [ "DESCRIPTOR: {dog, great}" ] }
+      ]
+    },
+    {
+      "scriptId": "good_evaluator", "primeType": "GOOD", "category": "Evaluators",
+      "description": "good / nice / great / excellent → GOOD (great = VERY good).",
+      "conditions": [ { "test": "adjective_prime", "role": "any", "lemmas": [ "good" ] } ],
+      "actions": [ { "createDescriptor": "adjective_owner", "desc": "prime", "provenance": true } ],
+      "examples": [
+        { "sentence": "Sundance is good.", "expect": [ "DESCRIPTOR: {Sundance, good}" ] },
+        { "sentence": "Sundance is a great dog.", "expect": [ "VERY(DESCRIPTOR): {Sundance, good}" ] }
+      ]
+    },
+    {
+      "scriptId": "bad_evaluator", "primeType": "BAD", "category": "Evaluators",
+      "description": "bad / terrible / awful → BAD.",
+      "conditions": [ { "test": "adjective_prime", "role": "any", "lemmas": [ "bad" ] } ],
+      "actions": [ { "createDescriptor": "adjective_owner", "desc": "prime", "provenance": true } ],
+      "examples": [ { "sentence": "The food was terrible.", "expect": [ "VERY(DESCRIPTOR): {food, bad}", "DESCRIPTOR: {food, terrible}" ] } ]
+    },
+    {
+      "scriptId": "big_descriptor", "primeType": "BIG", "category": "Descriptors",
+      "description": "big / large / tall / huge → BIG.",
+      "conditions": [ { "test": "adjective_prime", "role": "any", "lemmas": [ "big" ] } ],
+      "actions": [ { "createDescriptor": "adjective_owner", "desc": "prime", "provenance": true } ],
+      "examples": [ { "sentence": "The house is huge.", "expect": [ "VERY(DESCRIPTOR): {house, big}" ] } ]
+    },
+    {
+      "scriptId": "small_descriptor", "primeType": "SMALL", "category": "Descriptors",
+      "description": "small / little / tiny → SMALL.",
+      "conditions": [ { "test": "adjective_prime", "role": "any", "lemmas": [ "small" ] } ],
+      "actions": [ { "createDescriptor": "adjective_owner", "desc": "prime", "provenance": true } ],
+      "examples": [ { "sentence": "Felix is a tiny cat.", "expect": [ "VERY(DESCRIPTOR): {Felix, small}" ] } ]
+    },
+
+    // =====================================================================================
+    // Life and death
+    // =====================================================================================
+    {
+      "scriptId": "live_verb", "primeType": "LIVE", "category": "Life and death",
+      "description": "X lives (somewhere).",
+      "conditions": [ { "test": "verb_prime", "lemmas": [ "LIVE" ] } ],
+      "actions": [
+        { "setStoryPrime": "LIVE" },
+        { "createRelation": "LIVE", "from": "subject", "to": "story", "provenance": true },
+        { "createRelation": "BE_SOMEWHERE", "from": "subject", "to": "pobj:in,at,near,on,by", "provenance": true }
+      ],
+      "examples": [ { "sentence": "Dustin lives in Ohio.", "expect": [ "LIVE: {Dustin, story:live}", "BE_SOMEWHERE: {Dustin, Ohio}" ] } ]
+    },
+    {
+      "scriptId": "live_alive", "primeType": "LIVE", "category": "Life and death",
+      "description": "X is alive.",
+      "conditions": [ { "test": "adjective_prime", "role": "complement", "lemmas": [ "live" ] } ],
+      "actions": [ { "createRelation": "LIVE", "from": "adjective_owner", "to": "story", "provenance": true } ],
+      "examples": [ { "sentence": "Felix is alive.", "expect": [ "LIVE: {Felix, story:be}" ] } ]
+    },
+    {
+      "scriptId": "die_verb", "primeType": "DIE", "category": "Life and death",
+      "description": "X dies.",
+      "conditions": [ { "test": "verb_prime", "lemmas": [ "DIE" ] } ],
+      "actions": [ { "setStoryPrime": "DIE" }, { "createRelation": "DIE", "from": "subject", "to": "story", "provenance": true } ],
+      "examples": [ { "sentence": "Felix died a long time ago.", "expect": [ "DIE: {Felix, story:die}", "BEFORE: {story:die, now}" ] } ]
+    },
+    {
+      "scriptId": "die_dead", "primeType": "DIE", "category": "Life and death",
+      "description": "X is dead.",
+      "conditions": [ { "test": "adjective_prime", "role": "complement", "lemmas": [ "die" ] } ],
+      "actions": [ { "createRelation": "DIE", "from": "adjective_owner", "to": "story", "provenance": true } ],
+      "examples": [ { "sentence": "Felix is dead.", "expect": [ "DIE: {Felix, story:be}" ] } ]
+    },
+
+    // =====================================================================================
+    // Time
+    // =====================================================================================
+    {
+      "scriptId": "when_clause", "primeType": "WHEN_TIME", "category": "Time", "phase": 2,
+      "description": "P when / while Q: P happens at the time of Q.",
+      "conditions": [ { "test": "clause", "lemmas": [ "when", "whenever", "while", "once" ] } ],
+      "actions": [
+        { "createRelation": "WHEN", "from": "story", "to": "clause:when", "provenance": true },
+        { "createRelation": "WHEN", "from": "story", "to": "clause:whenever", "provenance": true },
+        { "createRelation": "WHEN", "from": "story", "to": "clause:while", "provenance": true },
+        { "createRelation": "WHEN", "from": "story", "to": "clause:once", "provenance": true }
+      ],
+      "examples": [ { "sentence": "Sundance barks when Dustin leaves.", "expect": [ "WHEN: {story:bark, story:leave}" ] } ]
+    },
+    {
+      "scriptId": "when_time", "primeType": "WHEN_TIME", "category": "Time",
+      "description": "Time expressions anchor the story: WHEN {story, yesterday}.",
+      "conditions": [ { "test": "time" } ],
+      "actions": [ { "createRelation": "WHEN", "from": "story", "to": "time", "provenance": true } ],
+      "examples": [ { "sentence": "Dustin ate yesterday.", "expect": [ "WHEN: {story:eat, yesterday}" ] } ]
+    },
+    {
+      "scriptId": "now_time", "primeType": "NOW", "category": "Time",
+      "description": "now / today, or present progressive: the story is happening now.",
+      "conditions": [ { "test": "time", "value": "now" } ],
+      "actions": [ { "createRelation": "WHEN", "from": "story", "to": "#now", "provenance": true } ],
+      "examples": [ { "sentence": "Sundance is sleeping now.", "expect": [ "WHEN: {story:sleep, now}" ] } ]
+    },
+    {
+      "scriptId": "now_progressive", "primeType": "NOW", "category": "Time",
+      "description": "Present progressive: happening now.",
+      "conditions": [ { "test": "tense", "lemmas": [ "present" ] }, { "test": "aspect", "lemmas": [ "progressive" ] } ],
+      "actions": [ { "createRelation": "WHEN", "from": "story", "to": "#now", "provenance": true } ],
+      "examples": [ { "sentence": "Dustin is eating an apple.", "expect": [ "WHEN: {story:eat, now}", "EAT: {Dustin, apple}" ] } ]
+    },
+    {
+      "scriptId": "before_past", "primeType": "BEFORE", "category": "Time",
+      "description": "Past tense or ago/yesterday: the story happened before now.",
+      "conditions": [ { "test": "tense", "lemmas": [ "past" ] } ],
+      "actions": [ { "createRelation": "BEFORE", "from": "story", "to": "#now", "provenance": true } ],
+      "examples": [ { "sentence": "Sundance barked.", "expect": [ "BEFORE: {story:bark, now}" ] } ]
+    },
+    {
+      "scriptId": "before_clause", "primeType": "BEFORE", "category": "Time", "phase": 2,
+      "description": "P before Q.",
+      "conditions": [ { "test": "clause", "lemmas": [ "before", "until" ] } ],
+      "actions": [
+        { "createRelation": "BEFORE", "from": "story", "to": "clause:before", "provenance": true },
+        { "createRelation": "BEFORE", "from": "story", "to": "clause:until", "provenance": true }
+      ],
+      "examples": [ { "sentence": "Dustin ate before Sundance came.", "expect": [ "BEFORE: {story:eat, story:come}" ] } ]
+    },
+    {
+      "scriptId": "before_prep", "primeType": "BEFORE", "category": "Time",
+      "description": "P before X.",
+      "conditions": [ { "test": "preposition", "role": "verb", "lemmas": [ "before", "until" ] } ],
+      "actions": [ { "createRelation": "BEFORE", "from": "story", "to": "matched_pobj", "provenance": true } ],
+      "examples": [ { "sentence": "Dustin ate before the game.", "expect": [ "BEFORE: {story:eat, game}" ] } ]
+    },
+    {
+      "scriptId": "after_future", "primeType": "AFTER", "category": "Time",
+      "description": "Future tense: the story happens after now.",
+      "conditions": [ { "test": "tense", "lemmas": [ "future" ] } ],
+      "actions": [ { "createRelation": "AFTER", "from": "story", "to": "#now", "provenance": true } ],
+      "examples": [ { "sentence": "Sundance will swim.", "expect": [ "AFTER: {story:swim, now}" ] } ]
+    },
+    {
+      "scriptId": "after_clause", "primeType": "AFTER", "category": "Time", "phase": 2,
+      "description": "P after Q.",
+      "conditions": [ { "test": "clause", "lemmas": [ "after", "since" ] } ],
+      "actions": [ { "createRelation": "AFTER", "from": "story", "to": "clause:after", "provenance": true } ],
+      "examples": [ { "sentence": "Sundance slept after Dustin left.", "expect": [ "AFTER: {story:sleep, story:leave}" ] } ]
+    },
+    {
+      "scriptId": "after_prep", "primeType": "AFTER", "category": "Time",
+      "description": "P after X.",
+      "conditions": [ { "test": "preposition", "role": "verb", "lemmas": [ "after", "since" ] } ],
+      "actions": [ { "createRelation": "AFTER", "from": "story", "to": "matched_pobj", "provenance": true } ],
+      "examples": [ { "sentence": "Dustin slept after the game.", "expect": [ "AFTER: {story:sleep, game}" ] } ]
+    },
+    {
+      "scriptId": "after_time", "primeType": "AFTER", "category": "Time",
+      "description": "tomorrow / soon / later: after now.",
+      "conditions": [ { "test": "time", "value": "after" } ],
+      "actions": [ { "createRelation": "AFTER", "from": "story", "to": "#now", "provenance": true } ],
+      "examples": [ { "sentence": "Dustin will eat tomorrow.", "expect": [ "AFTER: {story:eat, now}", "WHEN: {story:eat, tomorrow}" ] } ]
+    },
+    {
+      "scriptId": "before_time", "primeType": "BEFORE", "category": "Time",
+      "description": "yesterday / ago / recently: before now.",
+      "conditions": [ { "test": "time", "value": "before" } ],
+      "actions": [ { "createRelation": "BEFORE", "from": "story", "to": "#now", "provenance": true } ],
+      "examples": [ { "sentence": "Sundance barked two days ago.", "expect": [ "BEFORE: {story:bark, now}", "WHEN: {story:bark, two days ago}" ] } ]
+    },
+    {
+      "scriptId": "a_long_time", "primeType": "A_LONG_TIME", "category": "Time",
+      "description": "for a long time / a long time ago.",
+      "conditions": [ { "test": "time", "lemmas": [ "a long time", "a long time ago" ] } ],
+      "actions": [ { "createRelation": "DURATION", "from": "story", "to": "#a long time", "provenance": true } ],
+      "examples": [
+        { "sentence": "Dustin waited for a long time.", "expect": [ "DURATION: {story:wait, a long time}" ] },
+        { "sentence": "Felix died a long time ago.", "expect": [ "DURATION: {story:die, a long time}" ] }
+      ]
+    },
+    {
+      "scriptId": "a_short_time", "primeType": "A_SHORT_TIME", "category": "Time",
+      "description": "for a short time / a short time ago.",
+      "conditions": [ { "test": "time", "lemmas": [ "a short time", "a short time ago" ] } ],
+      "actions": [ { "createRelation": "DURATION", "from": "story", "to": "#a short time", "provenance": true } ],
+      "examples": [ { "sentence": "Dustin slept for a short time.", "expect": [ "DURATION: {story:sleep, a short time}" ] } ]
+    },
+    {
+      "scriptId": "for_some_time", "primeType": "FOR_SOME_TIME", "category": "Time",
+      "description": "for some time / for a while.",
+      "conditions": [ { "test": "time", "lemmas": [ "for some time" ] } ],
+      "actions": [ { "createRelation": "DURATION", "from": "story", "to": "#for some time", "provenance": true } ],
+      "examples": [ { "sentence": "Dustin waited for a while.", "expect": [ "DURATION: {story:wait, for some time}" ] } ]
+    },
+    {
+      "scriptId": "moment", "primeType": "MOMENT", "category": "Time",
+      "description": "a moment / for a moment / at that moment.",
+      "conditions": [ { "test": "time", "lemmas": [ "moment" ] } ],
+      "actions": [ { "createRelation": "DURATION", "from": "story", "to": "#moment", "provenance": true } ],
+      "examples": [ { "sentence": "Sundance stopped for a moment.", "expect": [ "DURATION: {story:stop, moment}" ] } ]
+    },
+
+    // =====================================================================================
+    // Space
+    // =====================================================================================
+    {
+      "scriptId": "where_event", "primeType": "WHERE_PLACE", "category": "Space",
+      "description": "An event happens somewhere: WHERE {story, place}.",
+      "conditions": [
+        { "test": "verb_lemma", "lemmas": [ "be" ], "negate": true },
+        { "test": "preposition", "role": "verb", "lemmas": [ "in", "inside", "at", "on", "under", "near", "beside", "by", "behind", "outside", "above", "below", "next to", "in front of" ] }
+      ],
+      "actions": [ { "createRelation": "WHERE", "from": "story", "to": "matched_pobj", "provenance": true } ],
+      "examples": [ { "sentence": "Dustin ate in the kitchen.", "expect": [ "WHERE: {story:eat, kitchen}", "INSIDE: {Dustin, kitchen}" ] } ]
+    },
+    {
+      "scriptId": "where_question", "primeType": "WHERE_PLACE", "category": "Space",
+      "description": "Where is X? asks for X's place.",
+      "conditions": [ { "test": "wh", "lemmas": [ "where" ] } ],
+      "actions": [ { "createRelation": "BE_SOMEWHERE", "from": "subject", "to": "#place", "provenance": true } ],
+      "examples": [ { "sentence": "Where is Sundance?", "expect": [ "QUESTION(BE_SOMEWHERE): {Sundance, place}" ] } ]
+    },
+    {
+      "scriptId": "here_deictic", "primeType": "HERE", "category": "Space",
+      "description": "X is / does something here (the speaker's place).",
+      "conditions": [ { "test": "adverb", "lemmas": [ "here" ] } ],
+      "actions": [ { "createRelation": "BE_SOMEWHERE", "from": "subject", "to": "@here", "provenance": true } ],
+      "examples": [ { "sentence": "Dustin is here.", "expect": [ "BE_SOMEWHERE: {Dustin, here}" ] } ]
+    },
+    {
+      "scriptId": "inside_space", "primeType": "INSIDE", "category": "Space",
+      "description": "in / inside / within / into.",
+      "conditions": [ { "test": "preposition", "role": "verb", "lemmas": [ "in", "inside", "within", "into", "inside of" ] } ],
+      "actions": [ { "createRelation": "INSIDE", "from": "subject", "to": "matched_pobj", "provenance": true } ],
+      "examples": [ { "sentence": "The dog is in the house.", "expect": [ "INSIDE: {dog, house}" ] } ]
+    },
+    {
+      "scriptId": "above_space", "primeType": "ABOVE", "category": "Space",
+      "description": "above / over.",
+      "conditions": [ { "test": "preposition", "role": "verb", "lemmas": [ "above", "over" ] } ],
+      "actions": [ { "createRelation": "ABOVE", "from": "subject", "to": "matched_pobj", "provenance": true } ],
+      "examples": [ { "sentence": "The bird is above the tree.", "expect": [ "ABOVE: {bird, tree}" ] } ]
+    },
+    {
+      "scriptId": "below_space", "primeType": "BELOW", "category": "Space",
+      "description": "below / under / beneath / underneath.",
+      "conditions": [ { "test": "preposition", "role": "verb", "lemmas": [ "below", "under", "beneath", "underneath" ] } ],
+      "actions": [ { "createRelation": "BELOW", "from": "subject", "to": "matched_pobj", "provenance": true } ],
+      "examples": [ { "sentence": "The cat is under the table.", "expect": [ "BELOW: {cat, table}" ] } ]
+    },
+    {
+      "scriptId": "far_space", "primeType": "FAR", "category": "Space",
+      "description": "far from / far away from.",
+      "conditions": [ { "test": "preposition", "role": "verb", "lemmas": [ "far from", "far away from" ] } ],
+      "actions": [ { "createRelation": "FAR", "from": "subject", "to": "matched_pobj", "provenance": true } ],
+      "examples": [ { "sentence": "Ohio is far from Paris.", "expect": [ "FAR: {Ohio, Paris}" ] } ]
+    },
+    {
+      "scriptId": "near_space", "primeType": "NEAR", "category": "Space",
+      "description": "near / close to / by / next to.",
+      "conditions": [ { "test": "preposition", "role": "verb", "lemmas": [ "near", "close to", "by", "next to" ] } ],
+      "actions": [ { "createRelation": "NEAR", "from": "subject", "to": "matched_pobj", "provenance": true } ],
+      "examples": [ { "sentence": "Dustin lives near the park.", "expect": [ "NEAR: {Dustin, park}" ] } ]
+    },
+    {
+      "scriptId": "side_space", "primeType": "SIDE", "category": "Space",
+      "description": "beside / next to / on the side of.",
+      "conditions": [ { "test": "preposition", "role": "verb", "lemmas": [ "beside", "next to", "on the side of" ] } ],
+      "actions": [ { "createRelation": "SIDE", "from": "subject", "to": "matched_pobj", "provenance": true } ],
+      "examples": [ { "sentence": "Sundance sat beside Dustin.", "expect": [ "SIDE: {Sundance, Dustin}" ] } ]
+    },
+
+    // =====================================================================================
+    // Similarity
+    // =====================================================================================
+    {
+      "scriptId": "like_similarity", "primeType": "LIKE_AS_WAY", "category": "Similarity",
+      "description": "X is / looks / acts like Y.",
+      "conditions": [ { "test": "preposition", "lemmas": [ "like", "as" ] } ],
+      "actions": [ { "createRelation": "LIKE", "from": "subject", "to": "matched_pobj", "provenance": true } ],
+      "examples": [
+        { "sentence": "Sundance is like a wolf.", "expect": [ "LIKE: {Sundance, wolf}" ] },
+        { "sentence": "Sundance looks like a wolf.", "expect": [ "LIKE: {Sundance, wolf}" ] }
+      ]
+    }
+  ],
+
+  // =====================================================================================
+  // Prime molecules: verbs decomposed into prime-level relations
+  // =====================================================================================
+  "molecules": [
+    {
+      "name": "WALK", "description": "MOVE + legs + ground contact",
+      "verbs": [ "walk" ],
+      "components": [
+        { "relation": "MOVE", "from": "subject", "to": "story" },
+        { "relation": "INSTRUMENT", "from": "story", "to": "#leg" },
+        { "relation": "TOUCH", "from": "#leg", "to": "#ground" }
+      ],
+      "examples": [ { "sentence": "Sundance walked to the park.", "expect": [ "INSTRUMENT: {story:walk, leg}", "TOUCH: {leg, ground}" ] } ]
+    },
+    {
+      "name": "RUN", "description": "MOVE + legs, quickly",
+      "verbs": [ "run" ],
+      "components": [
+        { "relation": "MOVE", "from": "subject", "to": "story" },
+        { "relation": "INSTRUMENT", "from": "story", "to": "#leg" },
+        { "relation": "DESCRIPTOR", "from": "story", "to": "#fast" }
+      ],
+      "examples": [ { "sentence": "Sundance ran.", "expect": [ "DESCRIPTOR: {story:run, fast}" ] } ]
+    },
+    {
+      "name": "DRINK", "description": "MOVE liquid into the mouth",
+      "verbs": [ "drink", "sip", "swallow" ],
+      "components": [
+        { "relation": "MOVE_TO", "from": "object", "to": "#mouth" },
+        { "relation": "INSTRUMENT", "from": "story", "to": "#mouth" }
+      ],
+      "examples": [ { "sentence": "Dustin drank water.", "expect": [ "MOVE_TO: {water, mouth}", "DRINK: {Dustin, water}" ] } ]
+    },
+    {
+      "name": "EAT", "description": "MOVE food into the mouth",
+      "verbs": [ "eat", "chew" ],
+      "components": [
+        { "relation": "MOVE_TO", "from": "object", "to": "#mouth" },
+        { "relation": "INSTRUMENT", "from": "story", "to": "#mouth" }
+      ],
+      "examples": [ { "sentence": "Dustin ate an apple.", "expect": [ "MOVE_TO: {apple, mouth}", "EAT: {Dustin, apple}" ] } ]
+    },
+    {
+      "name": "CUT", "description": "CONTACT + tool + material separation",
+      "verbs": [ "cut", "slice", "chop", "carve" ],
+      "components": [
+        { "relation": "TOUCH", "from": "pobj:with", "to": "object" },
+        { "relation": "INSTRUMENT", "from": "story", "to": "pobj:with" },
+        { "relation": "AFTER(DESCRIPTOR)", "from": "object", "to": "#in parts" }
+      ],
+      "examples": [ { "sentence": "Dustin cut the bread with a knife.", "expect": [ "TOUCH: {knife, bread}", "AFTER(DESCRIPTOR): {bread, in parts}" ] } ]
+    },
+    {
+      "name": "GIVE", "description": "X had Y before; the recipient has Y after",
+      "verbs": [ "give", "hand", "send", "lend", "offer" ],
+      "components": [
+        { "relation": "BEFORE(HAS)", "from": "subject", "to": "object" },
+        { "relation": "AFTER(HAS)", "from": "indirect_object", "to": "object" },
+        { "relation": "AFTER(HAS)", "from": "pobj:to", "to": "object" }
+      ],
+      "examples": [ { "sentence": "Dustin gave Felix a ball.", "expect": [ "BEFORE(HAS): {Dustin, ball}", "AFTER(HAS): {Felix, ball}" ] } ]
+    },
+    {
+      "name": "TAKE", "description": "X has Y after",
+      "verbs": [ "take", "grab", "steal", "receive" ],
+      "components": [ { "relation": "AFTER(HAS)", "from": "subject", "to": "object" } ],
+      "examples": [ { "sentence": "Sundance took the bone.", "expect": [ "AFTER(HAS): {Sundance, bone}" ] } ]
+    },
+    {
+      "name": "COME", "description": "MOVE towards here; afterwards X is here",
+      "verbs": [ "come", "arrive" ],
+      "components": [
+        { "relation": "MOVE", "from": "subject", "to": "story" },
+        { "relation": "AFTER(BE_SOMEWHERE)", "from": "subject", "to": "@here" }
+      ],
+      "examples": [ { "sentence": "Sundance came.", "expect": [ "AFTER(BE_SOMEWHERE): {Sundance, here}" ] } ]
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+using System.Collections.Concurrent;
+
+namespace PrimeForge;
+
+/// <summary>Keeps one DiscourseContext per conversation so referents carry across messages.</summary>
+public class DiscourseStore
+{
+    private readonly ConcurrentDictionary<string, DiscourseContext> _contexts = new(StringComparer.Ordinal);
+
+    public DiscourseContext GetOrCreate(string conversationId) => _contexts.GetOrAdd(conversationId, id => new DiscourseContext(id));
+}
+
+public class ReadingService : IReadingService
+{
+    private readonly INormalizer _normalizer;
+    private readonly ISyntaxParser _parser;
+    private readonly IRgTreeBuilder _rgTreeBuilder;
+    private readonly ISemanticCompiler _compiler;
+    private readonly ISemanticGraphService _graph;
+    private readonly DiscourseStore _discourses;
+    private readonly ReinforcementConfig _config;
+
+    public ReadingService(INormalizer normalizer, ISyntaxParser parser, IRgTreeBuilder rgTreeBuilder, ISemanticCompiler compiler,
+        ISemanticGraphService graph, DiscourseStore discourses, ReinforcementConfig config)
+    {
+        _normalizer = normalizer;
+        _parser = parser;
+        _rgTreeBuilder = rgTreeBuilder;
+        _compiler = compiler;
+        _graph = graph;
+        _discourses = discourses;
+        _config = config;
+    }
+
+    public ReadResult Compile(string text, DiscourseContext discourse)
+    {
+        var result = new ReadResult { DiscourseId = discourse.DiscourseId };
+        foreach (var tree in _parser.ParseSentences(_normalizer.Normalize(text)))
+        {
+            var sentenceId = discourse.NextSentenceId();
+            tree.Features["sentenceId"] = sentenceId;
+            var rgTree = _rgTreeBuilder.Build(tree);
+            var semantic = _compiler.Compile(rgTree, discourse);
+            result.Sentences.Add(new SentenceReading
+            {
+                SentenceId = sentenceId,
+                Text = tree.Feature("text"),
+                SyntaxTree = tree.ToString(),
+                RgTree = rgTree,
+                Result = semantic,
+                StoryStorage = semantic.ToStoryStorage()
+            });
+        }
+        return result;
+    }
+
+    public async Task<ReadResult> ReadAsync(ReadRequest request)
+    {
+        // A conversation id at the API boundary is the only source of non-determinism; everything below is a pure function of it
+        var discourse = _discourses.GetOrCreate(request.ConversationId ?? Guid.NewGuid().ToString("N")[..12]);
+        discourse.SpeakerId = request.SpeakerId ?? request.SourceId;
+        if (request.AddresseeId != null) discourse.AddresseeId = request.AddresseeId;
+
+        var result = Compile(request.Text, discourse);
+        var reliability = request.Reliability ?? _config.ReliabilityFor(request.Role);
+        foreach (var sentence in result.Sentences)
+        {
+            var outcome = await _graph.ApplySemanticResultAsync(sentence.Result, request.SourceId, sentence.Text, reliability);
+            result.AssertedEdgeIds.AddRange(outcome.Asserted.Select(a => a.Edge.Id));
+            result.CoOccurredEdgeIds.AddRange(outcome.CoOccurred.Select(a => a.Edge.Id));
+        }
+        return result;
+    }
+}

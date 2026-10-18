@@ -1,12 +1,105 @@
-# PrimeForge (Research Repo)
+# PrimeForge - Residential Grammar Semantic System
 
-PrimeForge is an ongoing research project exploring a deterministic alternative to LLM-only language understanding by converting natural language into an explicit **semantic meaning graph** using **Semantic Primes**, **Residential Grammar (RG) Trees**, and rule-based semantic compilation.
+PrimeForge is a deterministic, explainable C# system that parses English sentences to RG Trees, transforms them into a required JSON structure, feeds them to a semantics engine built on Prime Scripts, outputs semantic graphs to Neo4j, and exposes API endpoints for querying and LLM grounding payloads.
 
-The core goal is simple:
+## Overview
 
-**Take a sentence, parse its structure, compile its meaning into explicit relations, and store that meaning in a form that stays true over time.**
+This system provides:
+- Deterministic parsing of English sentences into syntax trees
+- Mapping to Residential Grammar (RG) Trees
+- Rule-based semantic compilation using Prime Scripts
+- Graph persistence in Neo4j with full provenance tracking
+- Query APIs for semantic facts and grounding payloads
 
-This repo currently represents the research and architecture direction, not a finished product.
+## Architecture
+
+The system consists of the following modules:
+- Normalizer/Tokenizer: Input normalization and tokenization
+- SyntaxParser: Deterministic syntax tree parsing
+- RgTreeBuilder: Maps syntax trees to RG Trees
+- PrimeScriptRepo: Repository of Prime Scripts for semantic rules
+- ScriptEngine: Evaluates Prime Scripts against RG Trees
+- SemanticCompiler: Compiles semantic triples and graphs
+- Neo4jGraphRepository: Graph persistence with MERGE/upsert logic
+- ProvenanceRecorder: Tracks rule application provenance
+- QueryService: Cypher-based query interface
+- GroundingPayloadBuilder: Builds LLM grounding payloads
+- REST API Layer: Public endpoints for processing and querying
+
+## Setup Instructions
+
+1. Ensure .NET 8.0 SDK is installed
+2. Clone the repository
+3. Restore NuGet packages: `dotnet restore`
+4. Build the solution: `dotnet build`
+5. Run tests: `dotnet test`
+6. For Neo4j integration, ensure a Neo4j instance is running (use TestContainers for testing)
+
+## Dependencies
+
+- .NET 8.0
+- Neo4j.Driver 5.14.0
+- Newtonsoft.Json 13.0.3
+- System.Text.Json 7.0.2
+- Stanford.NLP.NET 4.0.0
+- xUnit 2.4.2 (for testing)
+- TestContainers 3.4.0 (for integration tests)
+
+## Usage
+
+Start the API server:
+```
+dotnet run --project PrimeForge.csproj
+```
+
+Send a POST request to `/api/parse` with a sentence to process it.
+
+Query endpoints available under `/api/query/`.
+
+## Testing
+
+Run unit tests:
+```
+dotnet test tests/PrimeForge.Tests/PrimeForge.Tests.csproj --filter Category=Unit
+```
+
+Run integration tests (set `PRIMEFORGE_NEO4J_URI`, and optionally `PRIMEFORGE_NEO4J_USER` / `PRIMEFORGE_NEO4J_PASSWORD`, to a disposable Neo4j 5 database; skipped otherwise):
+```
+dotnet test tests/PrimeForge.Tests/PrimeForge.Tests.csproj --filter Category=Integration
+```
+
+## Working with Prime Scripts
+
+All 65 NSM primes are implemented as data in [`src/PrimeScript/PrimeScripts.json`](src/PrimeScript/PrimeScripts.json)
+(inventory in `NsmPrimes.cs`). Each script declares conditions over the RG Tree, actions that write meaning, and
+example sentences with the Prime Story Storage lines they must (`expect`) and must not (`reject`) produce:
+
+```json
+{ "scriptId": "not_negation", "primeType": "NOT", "phase": 0,
+  "conditions": [ { "test": "negated" } ],
+  "actions": [ { "operator": "NOT" } ],
+  "examples": [ { "sentence": "Sundance is not a cat.", "expect": [ "NOT(IS): {Sundance, cat}" ], "reject": [ "IS: {Sundance, cat}" ] } ] }
+```
+
+- Operators (NOT, MAYBE, CAN, IF, THINK/SAY/WANT content, VERY, SOME/ALL/MANY/FEW, QUESTION) wrap relation types, so
+  negated, hypothetical, reported or asked facts are stored apart from plain facts: `THINK(NOT(IS))`.
+- Prime molecules (WALK, RUN, DRINK, EAT, CUT, GIVE, TAKE, COME) live in the same file under `molecules`.
+- `dotnet test` runs every example through the full pipeline and fails if any prime lacks a script with an example.
+
+## Reading API
+
+- `POST /api/parse` — read text into the graph: `{ "sentence", "sourceId", "role": "user|llm|document|system", "conversationId" }`.
+  Role sets default source reliability (an LLM restating itself is weak evidence); a conversation id keeps referents and pronouns across messages.
+- `POST /api/parse/preview` — same pipeline, nothing written: syntax tree, RG Tree, Prime Story Storage.
+- `POST /api/query/context` — grounding context for an LLM prompt: activated concepts and facts with confidence, strength and sources.
+- `GET /api/query/about/{name}`, `associations/{name}`, `suspect`, `activate`, `POST /api/query/feedback`.
+
+## Milestones
+
+- v0: Syntax parsing and RG Tree building
+- v1: Core semantics and Neo4j persistence
+- v2: Word-sense disambiguation and logical operators
+- v3: Semantic time and location support
 
 ---
 
