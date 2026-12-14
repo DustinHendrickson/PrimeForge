@@ -23,13 +23,22 @@ builder.Services.AddSingleton<IQueryService, QueryService>();
 builder.Services.AddSingleton<IGroundingPayloadBuilder, GroundingPayloadBuilder>();
 builder.Services.AddSingleton<DiscourseStore>();
 builder.Services.AddSingleton<IReadingService, ReadingService>();
+builder.Services.AddSingleton<IQuestionAnswerer, QuestionAnswerer>();
 
 // Hebbian reinforcement
 builder.Services.AddSingleton<ReinforcementConfig>();
 builder.Services.AddSingleton<IClock, SystemClock>();
 builder.Services.AddSingleton<IReinforcementEngine, ReinforcementEngine>();
-builder.Services.AddSingleton<IDriver>(_ => GraphDatabase.Driver("bolt://localhost:7687", AuthTokens.Basic("neo4j", "password")));
-builder.Services.AddSingleton<ISemanticEdgeRepository, Neo4jSemanticEdgeRepository>();
+// PrimeForge:GraphStore = memory keeps the graph in process (nothing persists; no database needed). Default: Neo4j.
+if (string.Equals(builder.Configuration["PrimeForge:GraphStore"], "memory", StringComparison.OrdinalIgnoreCase))
+{
+    builder.Services.AddSingleton<ISemanticEdgeRepository, InMemorySemanticEdgeRepository>();
+}
+else
+{
+    builder.Services.AddSingleton<IDriver>(_ => GraphDatabase.Driver("bolt://localhost:7687", AuthTokens.Basic("neo4j", "password")));
+    builder.Services.AddSingleton<ISemanticEdgeRepository, Neo4jSemanticEdgeRepository>();
+}
 builder.Services.AddSingleton<ISemanticGraphService, SemanticGraphService>();
 builder.Services.AddSingleton<ISpreadingActivationEngine, SpreadingActivationEngine>();
 

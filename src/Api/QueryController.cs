@@ -7,10 +7,24 @@ namespace PrimeForge;
 public class QueryController : ControllerBase
 {
     private readonly IQueryService _queryService;
+    private readonly IQuestionAnswerer _answerer;
 
-    public QueryController(IQueryService queryService)
+    public QueryController(IQueryService queryService, IQuestionAnswerer answerer)
     {
         _queryService = queryService;
+        _answerer = answerer;
+    }
+
+    /// <summary>
+    /// Answers questions in natural language from what has been read: yes / no / maybe / partly / conflicting / unknown,
+    /// or the items a wh-question asks for, with the edges, sources and inference rules that decided each answer.
+    /// Nothing is written unless Reinforce is set (and then only SuccessfulUse on the deciding edges).
+    /// </summary>
+    [HttpPost("ask")]
+    public async Task<IActionResult> Ask([FromBody] AskRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.Question)) return BadRequest("question is required");
+        return Ok(await _answerer.AskAsync(request));
     }
 
     [HttpGet("has/{personName}")]

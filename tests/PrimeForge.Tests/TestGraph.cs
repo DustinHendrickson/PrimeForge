@@ -18,8 +18,10 @@ public class TestGraph
         Activation = new SpreadingActivationEngine(Repository, Engine, Config);
         Scripts = Shared.Scripts;
         Compiler = new SemanticCompiler(new ScriptEngine(Clock, Scripts), Scripts);
+        Discourses = new DiscourseStore();
         Reading = new ReadingService(new Normalizer(), new SyntaxParser(new Tokenizer()), new RgTreeBuilder(), Compiler, Service,
-            new DiscourseStore(), Config);
+            Discourses, Config);
+        Answerer = new QuestionAnswerer(Reading, Discourses, Repository, Service, Clock);
     }
 
     public ReinforcementConfig Config { get; }
@@ -31,10 +33,16 @@ public class TestGraph
     public PrimeScriptRepository Scripts { get; }
     public SemanticCompiler Compiler { get; }
     public ReadingService Reading { get; }
+    public DiscourseStore Discourses { get; }
+    public QuestionAnswerer Answerer { get; }
 
     /// <summary>Reads text into the graph as one conversation ("t"), so referents carry across calls.</summary>
     public Task<ReadResult> Say(string text, string sourceId = "alice", double? reliability = null, string role = "user") =>
         Reading.ReadAsync(new ReadRequest { Text = text, SourceId = sourceId, Reliability = reliability, Role = role, ConversationId = "t" });
+
+    /// <summary>Asks one question inside conversation "t" (so pronouns resolve against what was said) and returns its answer.</summary>
+    public async Task<Answer> Ask(string question, bool reinforce = false) =>
+        Xunit.Assert.Single((await Answerer.AskAsync(new AskRequest { Question = question, ConversationId = "t", Reinforce = reinforce })).Answers);
 
     /// <summary>Compiles text without writing to the graph.</summary>
     public ReadResult Compile(string text, string discourseId = "ex") => Reading.Compile(text, new DiscourseContext(discourseId));

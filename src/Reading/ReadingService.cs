@@ -8,6 +8,8 @@ public class DiscourseStore
     private readonly ConcurrentDictionary<string, DiscourseContext> _contexts = new(StringComparer.Ordinal);
 
     public DiscourseContext GetOrCreate(string conversationId) => _contexts.GetOrAdd(conversationId, id => new DiscourseContext(id));
+
+    public DiscourseContext? Find(string conversationId) => _contexts.TryGetValue(conversationId, out var context) ? context : null;
 }
 
 public class ReadingService : IReadingService

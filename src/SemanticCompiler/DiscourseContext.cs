@@ -47,6 +47,25 @@ public class DiscourseContext
         CurrentSentenceId = $"{DiscourseId}.s{++SentenceCount}";
         return CurrentSentenceId;
     }
+
+    /// <summary>
+    /// An independent copy: reading into it resolves pronouns and definite descriptions exactly as the conversation
+    /// would, without adding mentions, referents or sentences to the conversation itself (used to read questions).
+    /// </summary>
+    public DiscourseContext Snapshot()
+    {
+        var copy = new DiscourseContext(DiscourseId, SpeakerId, AddresseeId)
+        {
+            SpeakerName = SpeakerName,
+            ReferentCount = ReferentCount,
+            SentenceCount = SentenceCount,
+            PreviousSentenceId = PreviousSentenceId,
+            CurrentSentenceId = CurrentSentenceId
+        };
+        copy.Mentions.AddRange(Mentions.Select(m => m.Copy()));
+        foreach (var (key, id) in PossessedReferents) copy.PossessedReferents[key] = id;
+        return copy;
+    }
 }
 
 public class DiscourseReferent
@@ -69,4 +88,6 @@ public class DiscourseReferent
     public string? Gender { get; set; }
 
     public string SentenceId { get; set; } = string.Empty;
+
+    public DiscourseReferent Copy() => (DiscourseReferent)MemberwiseClone();
 }

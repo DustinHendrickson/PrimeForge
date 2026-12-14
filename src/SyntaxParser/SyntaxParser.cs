@@ -93,12 +93,14 @@ public class SyntaxParser : ISyntaxParser
             whWord = wh.Lower;
             // "Who has a dog?" / "What happened?" — the wh-word is the subject, already in declarative order.
             // "Who is Dustin?" / "What does Dustin have?" — an auxiliary + noun phrase follows, so it is not.
-            var auxThenSubject = list.Count > 2 && IsAuxiliary(list[1]) && StartsNounPhrase(list[2]);
+            // "Who has a dog?" — has is the main verb unless a participle follows ("What has Dustin eaten?")
+            var auxThenSubject = list.Count > 2 && IsAuxiliary(list[1]) && StartsNounPhraseAt(list, 2)
+                && (list[1].Lemma != "have" || list.Skip(2).Any(t => t.Tag == "VBN"));
             if (wh.Tag == "WP" && list.Count > 1 && list[1].IsFiniteVerb && !auxThenSubject) return list;
             list.RemoveAt(0);
         }
 
-        if (list.Count > 1 && (IsAuxiliary(list[0]) || list[0].Lemma == "be") && StartsNounPhrase(list[1]))
+        if (list.Count > 1 && (IsAuxiliary(list[0]) || list[0].Lemma == "be") && StartsNounPhraseAt(list, 1))
         {
             var aux = list[0];
             list.RemoveAt(0);
@@ -123,7 +125,11 @@ public class SyntaxParser : ISyntaxParser
             if (j < list.Count && list[j].Tag is "PRP" or "EX") return j + 1;
             var startHead = j;
             var proper = j < list.Count && list[j].Tag is "NNP" or "NNPS";
-            while (j < list.Count && (proper ? list[j].Tag is "NNP" or "NNPS" : list[j].Tag is "NN" or "NNS")) j++;
+            while (j < list.Count && (proper ? list[j].Tag is "NNP" or "NNPS" : list[j].Tag is "NN" or "NNS"))
+            {
+                // A plural ends the head: "Are dogs animals?" is dogs + animals, while "dog food" stays one noun
+                if (list[j++].Tag == "NNS" && !proper) break;
+            }
             if (j == startHead) return Math.Max(j, 1);
             if (j < list.Count && list[j].Tag == "POS") { j++; continue; }
             // "Can dogs and cats live together?" — a coordinated subject is one noun phrase
@@ -135,6 +141,16 @@ public class SyntaxParser : ISyntaxParser
     private static bool IsAuxiliary(TaggedToken t) => t.Tag == "MD" || t.IsVerb && t.Lemma is "be" or "have" or "do";
 
     private static bool StartsNounPhrase(TaggedToken t) => t.Tag is "DT" or "PRP" or "PRP$" or "CD" or "NNP" or "NN" or "NNS" or "JJ" or "EX";
+
+    /// <summary>An adjective starts a noun phrase only when a noun follows it: "Are big dogs friendly?" but not "Who is happy?".</summary>
+    private static bool StartsNounPhraseAt(List<TaggedToken> list, int i)
+    {
+        if (!StartsNounPhrase(list[i])) return false;
+        if (!list[i].IsAdjective) return true;
+        var j = i;
+        while (j < list.Count && (list[j].IsAdjective || list[j].Tag is "CC" or "RB")) j++;
+        return j < list.Count && list[j].IsNoun;
+    }
 
     // ------------------------------------------------------------------ clause segmentation
 

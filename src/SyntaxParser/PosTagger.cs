@@ -41,13 +41,21 @@ public class PosTagger
         var tokens = words.Select((w, i) => new TaggedToken { Index = i, Text = w }).ToList();
         var question = words.Count > 0 && words[^1] == "?";
         var clauseHasVerb = false;
+        // "Did Rex eat?", "Can dogs swim?", "Is Rex sleeping?", "What did Rex eat?": the question opens with an inverted
+        // auxiliary, so the first verb form after the subject is the main verb even though the clause already has a finite verb
+        TaggedToken? invertedAux = null;
 
         for (var i = 0; i < tokens.Count; i++)
         {
             var t = tokens[i];
             var prev = i > 0 ? tokens[i - 1] : null;
             var next = i + 1 < tokens.Count ? tokens[i + 1] : null;
-            TagOne(tokens, t, prev, next, i, question, clauseHasVerb);
+            TagOne(tokens, t, prev, next, i, question, clauseHasVerb, invertedAux != null && prev != invertedAux ? invertedAux : null);
+
+            if (question && invertedAux == null && (i == 0 || i == 1 && tokens[0].Tag is "WP" or "WRB")
+                && (t.Tag == "MD" || t.IsVerb && t.Lemma is "do" or "be" or "have"))
+                invertedAux = t;
+            else if (invertedAux != null && t != invertedAux && (t.IsVerb || t.Tag is "SC" or "WDT" or "PUNCT")) invertedAux = null;
 
             if (t.IsFiniteVerb || (t.IsVerb && prev?.Tag is "MD" or "TO" or "NEG")) clauseHasVerb = true;
             if (t.Tag is "SC" or "PUNCT" or "WDT" or "WP" || (t.Tag == "CC" && next != null && StartsClause(tokens, i + 1)))
@@ -57,7 +65,8 @@ public class PosTagger
         return tokens;
     }
 
-    private void TagOne(List<TaggedToken> tokens, TaggedToken t, TaggedToken? prev, TaggedToken? next, int i, bool question, bool clauseHasVerb)
+    private void TagOne(List<TaggedToken> tokens, TaggedToken t, TaggedToken? prev, TaggedToken? next, int i, bool question, bool clauseHasVerb,
+        TaggedToken? invertedAux)
     {
         var l = t.Lower;
         t.Lemma = l;
@@ -167,7 +176,10 @@ public class PosTagger
         if (l == "like")
         {
             // "is like a wolf" / "looks like" → preposition; "Dustin likes" handled by verb forms
-            if (prev != null && (prev.IsVerb || clauseHasVerb)) Set(t, "IN", "like-preposition");
+            // "Does Dustin like…?", "Rex does not like cats", "Dogs can like cats": do / a modal wants a bare verb
+            if (BareVerbAfterSubject(invertedAux, prev) || NearestAuxiliary(tokens, i) is { } aux && (aux.Tag == "MD" || aux.Lemma == "do"))
+                SetVerb(t, "like", "VB", "like-verb");
+            else if (prev != null && (prev.IsVerb || clauseHasVerb)) Set(t, "IN", "like-preposition");
             else SetVerb(t, "like", "VBP", "like-verb");
             return;
         }
@@ -245,6 +257,21 @@ public class PosTagger
                 || (prev.Tag == "CC" && SameTagAsEarlierVerb(tokens, i, tag));
             var nounContext = nounishPrev && !(prev!.Tag == "IN" && tag == "VBG");
 
+            // "Did Rex eat?" / "Can dogs swim?" take the base form; "Is Rex sleeping?" / "Has Rex eaten?" the participle
+            if (!nounContext && invertedAux != null && prev != null && (prev.IsNominal || prev.Tag is "NEG" or "RB"))
+            {
+                if (BareVerbAfterSubject(invertedAux, prev) && tag is "VBP" or "VB")
+                {
+                    SetVerb(t, lemma, "VB", "question-main-verb");
+                    return;
+                }
+                if (invertedAux.Lemma == "be" && tag is "VBG" or "VBN" || invertedAux.Lemma == "have" && tag is "VBN" or "VBD")
+                {
+                    SetVerb(t, lemma, invertedAux.Lemma == "have" ? "VBN" : tag, "question-main-verb");
+                    return;
+                }
+            }
+
             if (!nounContext && verbContext && (!clauseHasVerb || prev?.Tag is "MD" or "TO" or "NEG" or "CC" || prev?.IsVerb == true))
             {
                 // Sentence-initial plural followed by a base verb ("Walks help", "Drinks spill") is the subject
@@ -277,6 +304,19 @@ public class PosTagger
             return;
         }
         SetNoun(t, "default-noun");
+    }
+
+    /// <summary>An inverted do / modal ("Does Dustin like…", "Can dogs swim") wants a bare verb once its subject has been read.</summary>
+    private static bool BareVerbAfterSubject(TaggedToken? invertedAux, TaggedToken? prev) =>
+        invertedAux != null && prev != null && (invertedAux.Tag == "MD" || invertedAux.Lemma == "do")
+        && (prev.IsNominal || prev.Tag is "NEG" or "RB");
+
+    /// <summary>The auxiliary or verb right before position i, skipping negation and adverbs ("does not", "can really").</summary>
+    private static TaggedToken? NearestAuxiliary(List<TaggedToken> tokens, int i)
+    {
+        var j = i - 1;
+        while (j >= 0 && tokens[j].Tag is "NEG" or "RB") j--;
+        return j >= 0 && (tokens[j].Tag == "MD" || tokens[j].IsVerb) ? tokens[j] : null;
     }
 
     private static bool IsKnownLowercaseWord(string l) =>

@@ -488,6 +488,22 @@ public class ScriptEngine : IScriptEngine
                 if (action.Wrap != null) wrappers.Add(action.Wrap);
                 Emit(clause, Compose(wrappers, type), from, to, match.Script.ScriptId, match.Script.PrimeType, actionIndex, wrappers, from.Noun?.NodeId,
                     match.Script.Lexical ? new Dictionary<string, string> { ["lexical"] = "true" } : null);
+                if (type == "HAS" && wrappers.Count == 0) RememberPossession(clause, from, to);
+            }
+        }
+
+        /// <summary>
+        /// "Dustin has a dog named Rex." makes Rex the referent of a later "Dustin's dog" (and of "Dustin's Rex");
+        /// "Dustin has brown hair." makes that hair "Dustin's hair". Only plain asserted possession counts:
+        /// a question, negation or hypothetical introduces no possessed individual.
+        /// </summary>
+        private void RememberPossession(Clause clause, RefNode owner, RefNode possessed)
+        {
+            if (owner.Scope != EdgeScope.Instance || possessed.Scope != EdgeScope.Instance || possessed.Noun == null) return;
+            if (!clause.Resolved.TryGetValue(possessed.Noun, out var resolved)) return;
+            foreach (var lemma in new[] { resolved.Lemma, possessed.Noun.Appositive?.Lemma })
+            {
+                if (!string.IsNullOrEmpty(lemma)) _discourse.PossessedReferents.TryAdd($"{owner.Id}|{lemma}", possessed.Id);
             }
         }
 

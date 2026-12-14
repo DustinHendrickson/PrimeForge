@@ -47,9 +47,14 @@ The system consists of the following modules:
 
 ## Usage
 
-Start the API server:
+Start the API server (uses Neo4j at `bolt://localhost:7687`):
 ```
 dotnet run --project PrimeForge.csproj
+```
+
+Without a database, keep the graph in process (nothing persists between runs):
+```
+PrimeForge__GraphStore=memory dotnet run --project PrimeForge.csproj
 ```
 
 Send a POST request to `/api/parse` with a sentence to process it.
@@ -91,8 +96,34 @@ example sentences with the Prime Story Storage lines they must (`expect`) and mu
 - `POST /api/parse` — read text into the graph: `{ "sentence", "sourceId", "role": "user|llm|document|system", "conversationId" }`.
   Role sets default source reliability (an LLM restating itself is weak evidence); a conversation id keeps referents and pronouns across messages.
 - `POST /api/parse/preview` — same pipeline, nothing written: syntax tree, RG Tree, Prime Story Storage.
+- `POST /api/query/ask` — answer questions from what has been read (see below).
 - `POST /api/query/context` — grounding context for an LLM prompt: activated concepts and facts with confidence, strength and sources.
 - `GET /api/query/about/{name}`, `associations/{name}`, `suspect`, `activate`, `POST /api/query/feedback`.
+
+## Asking Questions
+
+`POST /api/query/ask` with `{ "question", "conversationId", "reinforce" }` reads the question through the same pipeline
+(nothing is written), turns its `QUESTION(...)` facts into goals over the graph, and answers each question sentence:
+
+```
+Birds can fly. Penguins are birds. Penguins cannot fly. Pingu is a penguin. Tweety is a bird.
+
+Can Pingu fly?   → no  (0.49)  No: IS: {Pingu, penguin}; penguin cannot fly
+Can Tweety fly?  → yes (0.49)  Yes: IS: {Tweety, bird}; bird can fly
+```
+
+- Verdicts: `yes`, `no`, `maybe` (MAYBE, might), `partly` (SOME / MANY / FEW), `conflicting` (equally specific evidence
+  both ways), `unknown`; wh-questions return `answered` with `items` (who / what / where / when / why).
+- Only asserted edges are evidence. `THINK` / `SAY` / `IF` / `WANT` / `QUESTION` facts are someone's report or a
+  hypothesis: returned as `context`, never deciding.
+- Inference, each step labelled on the evidence: **subsumption** (Sundance IS dog, dog KIND animal → an animal; a kind
+  denied higher up is denied below), **inheritance** (what holds of a kind holds of its members; the most specific level
+  with any evidence decides, so penguins override birds), **containment** (in the garden, the garden in the city → in
+  the city), adjective meanings (huge → big, so not small), and events matched against stored stories
+  ("Did Rex eat?", "When did Rex eat the bone?" → the TIME of the story that fact was read in).
+- `confidence` is how far the deciding edges hold together: edges from one sentence count once; separate sentences multiply.
+- With a `conversationId`, "it", "the dog" and "Dustin's dog" mean what they meant in that conversation; the
+  conversation itself is not changed. `reinforce: true` records a SuccessfulUse on the deciding edges (Strength only).
 
 ## Milestones
 
