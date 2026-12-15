@@ -1,0 +1,564 @@
+// PrimeForge demo chat. Talks to the local API: /api/chat, /api/chat/settings, /api/memory.
+'use strict';
+
+const $ = (selector) => document.querySelector(selector);
+
+/** Builds an element; text is always set as text, never parsed as HTML. */
+function el(tag, props, ...kids) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props || {})) {
+    if (value == null || value === false) continue;
+    if (key === 'class') node.className = value;
+    else if (key === 'text') node.textContent = value;
+    else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
+    else node.setAttribute(key, value === true ? '' : value);
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid == null || kid === false) continue;
+    node.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return node;
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    ...options,
+    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+  });
+  const type = response.headers.get('content-type') || '';
+  const body = response.status === 204 ? null : type.includes('json') ? await response.json() : await response.text();
+  if (!response.ok) {
+    const message = typeof body === 'string' && body ? body : body?.title || `${response.status} ${response.statusText}`;
+    throw new Error(message);
+  }
+  return body;
+}
+
+const pct = (value) => `${Math.round((value || 0) * 100)}%`;
+const newConversationId = () => `demo-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+
+const MODEL_NAMES = {
+  'claude-opus-5-5': 'Claude Opus 5.5',
+  'claude-sonnet-5-5': 'Claude Sonnet 5.5',
+  'claude-haiku-5-5': 'Claude Haiku 5.5',
+  'claude-fable-5-2': 'Claude Fable 5.2',
+};
+
+const state = {
+  conversationId: sessionStorage.getItem('primeforge.conversation') || newConversationId(),
+  speaker: 'user',
+  busy: false,
+  settings: null,
+  memory: null,
+  known: null, // edge id -> confidence at the last refresh (null until the first one)
+  fresh: new Set(),
+};
+sessionStorage.setItem('primeforge.conversation', state.conversationId);
+
+const log = $('#log');
+const composer = $('#composer');
+const input = $('#text');
+const sendButton = $('#send');
+
+// ---------------------------------------------------------------------------------------------- what PrimeForge said
+
+const VERDICTS = {
+  yes: ['Yes', 'good'],
+  no: ['No', 'bad'],
+  maybe: ['Maybe', 'warn'],
+  partly: ['Partly', 'warn'],
+  conflicting: ['Sources disagree', 'warn'],
+  unknown: ["Don't know", ''],
+  answered: ['Answer', 'accent'],
+};
+
+const CHECKS = {
+  user: {
+    new: ['Learned', 'accent'],
+    supported: ['Already known', 'good'],
+    contradicted: ['Conflicts', 'bad'],
+    possible: ['Possible', 'warn'],
+    partly: ['Partly known', 'warn'],
+    disputed: ['Disputed', 'warn'],
+    empty: ['Nothing to check', ''],
+  },
+  model: {
+    new: ['New claim', 'warn'],
+    supported: ['Checks out', 'good'],
+    contradicted: ['Contradicted', 'bad'],
+    possible: ['Possible', 'warn'],
+    partly: ['Partly', 'warn'],
+    disputed: ['Disputed', 'warn'],
+    empty: ['Nothing to check', ''],
+  },
+};
+
+const ACTIONS = {
+  user: {
+    remembered: 'Remembered.',
+    echoed: 'Already in memory: the facts it used were strengthened.',
+    skipped: 'Nothing to remember.',
+  },
+  model: {
+    remembered: "Remembered at the LLM's low reliability: it cannot outweigh what you said.",
+    'held-back': 'Held back: not written to memory, because memory says otherwise.',
+    echoed: 'Echo of something known: strengthened the facts it used, but counts as no new evidence.',
+    skipped: 'Nothing to remember.',
+  },
+};
+
+const RULES = {
+  direct: 'stated',
+  type: 'is a',
+  inherited: 'inherited from its kind',
+  subsumption: 'kind of a kind',
+  story: 'from a story',
+  containment: 'part of',
+  opposite: 'opposite',
+  outweighed: 'outweighed by stronger evidence',
+};
+
+/** "No: IS: {Pingu, penguin}; penguin cannot fly" -> "IS: {Pingu, penguin}; penguin cannot fly" */
+function reasoning(text) {
+  return (text || '').replace(/^(yes|no|maybe|partly|conflicting|unknown|answered|supported|contradicted|new|possible|disputed|empty)\b[^:]*:\s*/i, '');
+}
+
+function badge([label, tone]) {
+  return el('span', { class: `badge ${tone}`, text: label });
+}
+
+function evidenceList(evidence, title) {
+  if (!evidence || evidence.length === 0) return null;
+  return el('details', { class: 'more' },
+    el('summary', { text: title }),
+    el('ul', null, evidence.map((e) => el('li', { class: 'ev' },
+      el('code', { class: e.polarity === 'negative' ? 'neg' : null, text: e.line }),
+      e.note ? ` (${e.note})` : null,
+      el('span', { class: 'tag', text: [RULES[e.rule] || e.rule, (e.sources || []).join(', '), e.confidence ? e.confidence.toFixed(2) : null].filter(Boolean).join(' · ') })))));
+}
+
+function answerRow(answer) {
+  const verdict = VERDICTS[answer.verdict] || [answer.verdict, ''];
+  const why = reasoning(answer.text);
+  const items = (answer.items || []).length
+    ? el('div', { class: 'items' }, answer.items.map((item) =>
+      el('span', { class: 'item' }, item.name, el('small', { text: item.confidence ? item.confidence.toFixed(2) : '' }))))
+    : null;
+  return el('div', { class: 'row' },
+    badge(verdict),
+    el('div', null,
+      el('div', { class: 'said', text: answer.question }),
+      items || (why && answer.verdict !== 'unknown' ? el('div', { class: 'why' }, el('code', { text: why })) : null),
+      el('div', {
+        class: 'meta',
+        text: answer.verdict === 'unknown' ? 'Nothing in memory bears on this.' : `Confidence ${pct(answer.confidence)}`,
+      }),
+      evidenceList(answer.evidence, 'How it got there'),
+      evidenceList(answer.context, 'Considered, but not deciding')));
+}
+
+function checkRow(sentence, side) {
+  const check = sentence.check;
+  const verdict = CHECKS[side][check.verdict] || [check.verdict, ''];
+  const why = reasoning(check.text);
+  let explanation;
+  if (check.verdict === 'new') explanation = why ? ['Stored as ', el('code', { text: why })] : null;
+  else if (check.verdict === 'contradicted') explanation = ['Memory says otherwise: ', el('code', { text: why })];
+  else if (why) explanation = ['Memory: ', el('code', { text: why })];
+  let action = ACTIONS[side][sentence.action] || null;
+  if (side === 'user' && check.verdict === 'contradicted' && sentence.action === 'remembered')
+    action = 'Remembered anyway: you may be correcting it. Ask again to see which side wins.';
+  return el('div', { class: 'row' },
+    badge(verdict),
+    el('div', null,
+      el('div', { class: 'said', text: sentence.text }),
+      explanation ? el('div', { class: 'why' }, explanation) : null,
+      el('div', { class: 'meta', text: [action, check.verdict !== 'new' && check.confidence ? `Confidence ${pct(check.confidence)}` : null].filter(Boolean).join(' ') }),
+      evidenceList(check.evidence, 'Evidence'),
+      evidenceList(check.context, 'Considered, but not deciding')));
+}
+
+function sentenceRow(sentence, side) {
+  if (sentence.answer) return answerRow(sentence.answer);
+  if (sentence.check) return checkRow(sentence, side);
+  return el('div', { class: 'row' },
+    badge(['Skipped', '']),
+    el('div', null, el('div', { class: 'said', text: sentence.text }), el('div', { class: 'meta', text: ACTIONS[side].skipped })));
+}
+
+const FORGE_MARK = '<svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="currentColor"/><path d="M9 22 16 9l7 13z" fill="none" stroke="#fff" stroke-width="2.6" stroke-linejoin="round"/></svg>';
+
+function forgeWho(text) {
+  const who = el('div', { class: 'who' });
+  who.innerHTML = FORGE_MARK; // a constant, not user text
+  who.append(text);
+  return who;
+}
+
+function forgeMessage(turnResult) {
+  return el('div', { class: 'msg forge' },
+    forgeWho('PrimeForge'),
+    el('div', { class: 'card' }, turnResult.sentences.map((s) => sentenceRow(s, 'user'))));
+}
+
+/** The model's text with each sentence marked by what PrimeForge did with it (where the sentence can be found). */
+function markedText(text, sentences) {
+  const bubble = el('div', { class: 'bubble' });
+  const lower = text.toLowerCase();
+  let cursor = 0;
+  for (const sentence of sentences) {
+    const candidates = [sentence.text, sentence.text.replace(/can't/gi, 'cannot'), sentence.text.replace(/n't\b/gi, ' not')]
+      .map((t) => t.trim()).filter(Boolean);
+    let at = -1;
+    let length = 0;
+    for (const candidate of candidates) {
+      at = lower.indexOf(candidate.toLowerCase(), cursor);
+      if (at >= 0) { length = candidate.length; break; }
+    }
+    if (at < 0) continue;
+    if (at > cursor) bubble.append(text.slice(cursor, at));
+    const tip = sentence.check ? `${sentence.action}: ${sentence.check.text}` : sentence.action;
+    bubble.append(el('span', { class: `mark-${sentence.action}`, title: tip, text: text.slice(at, at + length) }));
+    cursor = at + length;
+  }
+  bubble.append(text.slice(cursor));
+  return bubble;
+}
+
+function modelSummary(summary) {
+  if (!summary) return null;
+  const parts = [];
+  if (summary.heldBack) parts.push(['bad', `${summary.heldBack} held back`]);
+  if (summary.supported) parts.push(['good', `${summary.supported} checked out`]);
+  if (summary.remembered) parts.push(['warn', `${summary.remembered} remembered at low reliability`]);
+  if (summary.questions) parts.push(['', `${summary.questions} question${summary.questions > 1 ? 's' : ''}`]);
+  if (parts.length === 0) return null;
+  return el('div', { class: 'summary' }, parts.map(([tone, text]) => el('span', { class: tone, text })));
+}
+
+function llmMessage(text, modelTurn, label, grounding) {
+  const sentences = modelTurn?.sentences || [];
+  const rows = sentences.filter((s) => s.check || s.answer);
+  return el('div', { class: 'msg llm' },
+    el('div', { class: 'who' }, label),
+    markedText(text, sentences),
+    modelSummary(modelTurn?.summary),
+    rows.length ? el('div', { class: 'card checks' }, rows.map((s) => sentenceRow(s, 'model'))) : null,
+    grounding == null ? null : el('details', { class: 'grounding' },
+      el('summary', { text: grounding ? 'What PrimeForge added to the prompt' : 'PrimeForge had nothing to add to the prompt' }),
+      grounding ? el('pre', { text: grounding }) : null));
+}
+
+function errorMessage(text) {
+  return el('div', { class: 'msg error' },
+    el('div', { class: 'bubble' }, text,
+      el('button', { class: 'link', type: 'button', text: 'Settings', onclick: openSettings })));
+}
+
+function providerLabel(reply) {
+  if (reply.provider === 'claude') return MODEL_NAMES[reply.model] || reply.model;
+  return `${reply.model} (Ollama)`;
+}
+
+function renderTurn(container, turn, text) {
+  if (turn.user) container.append(forgeMessage(turn.user));
+  if (turn.error) container.append(errorMessage(turn.error));
+  if (turn.reply) {
+    const label = [providerLabel(turn.reply), el('small', { text: `${(turn.reply.milliseconds / 1000).toFixed(1)} s` })];
+    container.append(llmMessage(turn.reply.text, turn.model, label, turn.reply.grounding));
+  } else if (turn.speaker === 'llm') {
+    container.append(llmMessage(text, turn.model, ['You, as the LLM']));
+  }
+}
+
+// ------------------------------------------------------------------------------------------------------ sending
+
+function scrollToEnd() {
+  log.scrollTop = log.scrollHeight;
+}
+
+function setBusy(busy) {
+  state.busy = busy;
+  sendButton.disabled = busy;
+  document.querySelectorAll('.chip').forEach((chip) => { chip.disabled = busy; });
+}
+
+async function send(text, speaker = state.speaker) {
+  text = text.trim();
+  if (state.busy || !text) return;
+  setBusy(true);
+  const turnElement = el('div', { class: 'turn' });
+  if (speaker === 'user') turnElement.append(el('div', { class: 'msg user' }, el('div', { class: 'who', text: 'You' }), el('div', { class: 'bubble', text })));
+  const provider = state.settings?.provider || 'none';
+  const pending = el('div', { class: 'pending', text: 'PrimeForge is reading…' });
+  turnElement.append(pending);
+  log.append(turnElement);
+  scrollToEnd();
+  const waiting = speaker === 'user' && provider !== 'none'
+    ? setTimeout(() => { pending.textContent = `PrimeForge has read it. Waiting for ${provider === 'claude' ? 'Claude' : 'Ollama'}…`; }, 700)
+    : null;
+  try {
+    const turn = await api('/api/chat', {
+      method: 'POST',
+      body: JSON.stringify({ conversationId: state.conversationId, text, speaker }),
+    });
+    pending.remove();
+    renderTurn(turnElement, turn, text);
+  } catch (error) {
+    pending.replaceWith(errorMessage(`Something went wrong: ${error.message}`));
+  } finally {
+    clearTimeout(waiting);
+    setBusy(false);
+    scrollToEnd();
+    refreshMemory();
+  }
+}
+
+function setSpeaker(speaker) {
+  state.speaker = speaker;
+  document.querySelectorAll('.speaker button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.speaker === speaker)));
+  composer.classList.toggle('as-llm', speaker === 'llm');
+  input.placeholder = speaker === 'llm'
+    ? 'Type what a language model might say, e.g. “Pingu can fly.”'
+    : 'Tell PrimeForge something, or ask a question';
+  input.focus();
+}
+
+function autosize() {
+  input.style.height = 'auto';
+  input.style.height = `${input.scrollHeight}px`;
+}
+
+composer.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const text = input.value;
+  if (!text.trim() || state.busy) return;
+  input.value = '';
+  autosize();
+  send(text);
+});
+input.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    composer.requestSubmit();
+  }
+});
+input.addEventListener('input', autosize);
+document.querySelectorAll('.speaker button').forEach((b) => b.addEventListener('click', () => setSpeaker(b.dataset.speaker)));
+document.querySelectorAll('[data-say]').forEach((chip) => chip.addEventListener('click', () => send(chip.dataset.say, chip.dataset.as)));
+
+// ------------------------------------------------------------------------------------------------------- memory
+
+const factsList = $('#facts');
+const filterInput = $('#memory-filter');
+const backgroundToggle = $('#memory-background');
+
+function sourceChips(sources) {
+  const byId = new Map();
+  for (const source of sources) {
+    const seen = byId.get(source.id);
+    byId.set(source.id, { id: source.id, reliability: Math.max(seen?.reliability ?? 0, source.reliability), count: (seen?.count || 0) + 1 });
+  }
+  return [...byId.values()].map((s) => el('span', {
+    class: `src ${s.id === 'lexicon' ? 'lexicon' : s.reliability < 0.5 ? 'low' : ''}`,
+    title: `Reliability ${s.reliability}`,
+    text: `${s.id} ${s.reliability}${s.count > 1 ? ` ×${s.count}` : ''}`,
+  }));
+}
+
+function factItem(fact) {
+  const weak = !fact.background && fact.confidence < 0.5;
+  const more = el('div', { class: 'fact-more', hidden: true },
+    [...new Set(fact.sources.map((s) => `${s.id}\u0000${s.text}`))].filter((k) => k.split('\u0000')[1]).map((key) => {
+      const [id, text] = key.split('\u0000');
+      return el('div', null, el('q', { text }), ` (${id})`);
+    }),
+    el('div', { text: `${fact.scope} · strength ${pct(fact.strength)} · reinforced ${fact.reinforcementCount}×` }),
+    el('div', null, el('code', { text: fact.line })));
+  const head = el('button', { class: 'fact-head', type: 'button', 'aria-expanded': 'false', title: 'Show sources' },
+    el('span', { class: 'fact-line' }, el('span', { class: 'node', text: fact.from }), el('span', { class: 'rel', text: fact.type }), el('span', { class: 'node', text: fact.to })),
+    el('span', { class: 'conf', title: `Confidence ${fact.confidence.toFixed(2)}` },
+      el('span', { class: 'meter' }, el('span', { style: `width:${Math.round(fact.confidence * 100)}%` })),
+      fact.confidence.toFixed(2)));
+  head.addEventListener('click', () => {
+    const open = head.getAttribute('aria-expanded') === 'true';
+    head.setAttribute('aria-expanded', String(!open));
+    more.hidden = open;
+  });
+  const classes = ['fact', weak ? 'weak' : '', fact.background ? 'background' : '', state.fresh.has(fact.edgeId) ? 'fresh' : ''];
+  return el('li', { class: classes.filter(Boolean).join(' ') }, head, el('div', { class: 'sources' }, sourceChips(fact.sources)), more);
+}
+
+function renderMemory() {
+  const view = state.memory;
+  if (!view) return;
+  const filter = filterInput.value.trim().toLowerCase();
+  const facts = view.facts.filter((f) => !filter || `${f.from} ${f.type} ${f.to} ${f.line}`.toLowerCase().includes(filter));
+  factsList.replaceChildren(...(facts.length
+    ? facts.map(factItem)
+    : [el('li', { class: 'empty', text: view.facts.length ? 'No fact matches the filter.' : 'Nothing yet. Tell PrimeForge something.' })]));
+  const count = view.facts.length;
+  $('#memory-count').textContent = `${count} fact${count === 1 ? '' : 's'}${view.hidden ? ` · ${view.hidden} hidden` : ''}`;
+  $('#memory-badge').textContent = String(count);
+  $('#reset').hidden = !view.canReset;
+}
+
+async function refreshMemory() {
+  try {
+    const view = await api(`/api/memory?background=${backgroundToggle.checked}&limit=500`);
+    const known = new Map(view.facts.map((f) => [f.edgeId, f.confidence]));
+    state.fresh = new Set(state.known == null ? [] : view.facts
+      .filter((f) => !state.known.has(f.edgeId) || Math.abs(state.known.get(f.edgeId) - f.confidence) > 1e-9)
+      .map((f) => f.edgeId));
+    state.known = known;
+    state.memory = view;
+    renderMemory();
+  } catch (error) {
+    factsList.replaceChildren(el('li', { class: 'empty', text: `Could not read memory: ${error.message}` }));
+  }
+}
+
+filterInput.addEventListener('input', () => { state.fresh = new Set(); renderMemory(); });
+backgroundToggle.addEventListener('change', () => { state.known = null; refreshMemory(); });
+
+const memoryPanel = $('#memory');
+function setMemoryOpen(open) {
+  memoryPanel.classList.toggle('open', open);
+  $('#memory-toggle').setAttribute('aria-expanded', String(open));
+}
+$('#memory-toggle').addEventListener('click', () => setMemoryOpen(!memoryPanel.classList.contains('open')));
+$('#memory-close').addEventListener('click', () => setMemoryOpen(false));
+
+$('#reset').addEventListener('click', async () => {
+  if (state.busy || !confirm('Forget everything PrimeForge has learned, and start a new conversation?')) return;
+  try {
+    await api('/api/memory/reset', { method: 'POST' });
+  } catch (error) {
+    log.append(errorMessage(`Could not reset: ${error.message}`));
+    return;
+  }
+  state.conversationId = newConversationId();
+  sessionStorage.setItem('primeforge.conversation', state.conversationId);
+  log.querySelectorAll('.turn, .msg.error').forEach((node) => node.remove());
+  state.known = null;
+  await refreshMemory();
+  log.scrollTop = 0;
+  input.focus();
+});
+
+// ----------------------------------------------------------------------------------------------------- settings
+
+const dialog = $('#settings');
+const form = $('#settings-form');
+
+function renderMode() {
+  const s = state.settings;
+  if (!s) return;
+  const mode = $('#mode');
+  mode.dataset.provider = s.provider;
+  $('#mode-label').textContent = s.provider === 'claude'
+    ? `PrimeForge + ${MODEL_NAMES[s.claudeModel] || s.claudeModel}`
+    : s.provider === 'ollama' ? `PrimeForge + ${s.ollamaModel} (Ollama)` : 'PrimeForge only';
+}
+
+function showProviderFields() {
+  const provider = form.elements.provider.value;
+  $('#claude-fields').hidden = provider !== 'claude';
+  $('#ollama-fields').hidden = provider !== 'ollama';
+  if (provider === 'ollama') loadOllamaModels();
+}
+
+async function loadOllamaModels() {
+  const status = $('#ollama-status');
+  status.textContent = 'Looking for Ollama…';
+  try {
+    const models = await api(`/api/chat/ollama-models?url=${encodeURIComponent($('#ollama-url').value)}`);
+    $('#ollama-models').replaceChildren(...models.map((m) => el('option', { value: m })));
+    status.textContent = models.length
+      ? `Ollama is running with ${models.length} model${models.length === 1 ? '' : 's'}: ${models.join(', ')}.`
+      : 'No Ollama server answered there. Install it from ollama.com, run `ollama serve`, then `ollama pull llama3.2`.';
+  } catch (error) {
+    status.textContent = `Could not ask Ollama: ${error.message}`;
+  }
+}
+
+function renderKeyStatus() {
+  const s = state.settings;
+  $('#claude-key-status').textContent = {
+    pasted: 'Using the key you pasted. Paste another to replace it.',
+    environment: 'Using ANTHROPIC_API_KEY from the environment. Paste a key to use a different one.',
+    none: 'No key found. Paste one, or start PrimeForge with ANTHROPIC_API_KEY set. An `ant auth login` sign-in also works.',
+  }[s.claudeKey] || '';
+  $('#claude-key-forget').hidden = s.claudeKey !== 'pasted';
+}
+
+function openSettings() {
+  const s = state.settings;
+  if (!s) return;
+  form.elements.provider.value = s.provider;
+  $('#claude-model').replaceChildren(...s.claudeModels.map((m) => el('option', { value: m, text: MODEL_NAMES[m] || m })));
+  $('#claude-model').value = s.claudeModel;
+  $('#claude-key').value = '';
+  $('#ollama-url').value = s.ollamaUrl;
+  $('#ollama-model').value = s.ollamaModel;
+  $('#settings-error').textContent = '';
+  renderKeyStatus();
+  showProviderFields();
+  dialog.showModal();
+}
+
+async function saveSettings(extra = {}) {
+  const key = $('#claude-key').value.trim();
+  state.settings = await api('/api/chat/settings', {
+    method: 'POST',
+    body: JSON.stringify({
+      provider: form.elements.provider.value,
+      claudeModel: $('#claude-model').value,
+      claudeApiKey: key || null,
+      ollamaUrl: $('#ollama-url').value,
+      ollamaModel: $('#ollama-model').value,
+      ...extra,
+    }),
+  });
+  renderMode();
+}
+
+form.addEventListener('change', (event) => {
+  if (event.target.name === 'provider') showProviderFields();
+});
+$('#ollama-url').addEventListener('change', loadOllamaModels);
+$('#claude-key-forget').addEventListener('click', async () => {
+  try {
+    await saveSettings({ claudeApiKey: '' });
+    renderKeyStatus();
+  } catch (error) {
+    $('#settings-error').textContent = error.message;
+  }
+});
+form.addEventListener('submit', async (event) => {
+  if (event.submitter?.value !== 'save') return;
+  event.preventDefault();
+  try {
+    await saveSettings();
+    dialog.close();
+    input.focus();
+  } catch (error) {
+    $('#settings-error').textContent = error.message;
+  }
+});
+$('#settings-open').addEventListener('click', openSettings);
+$('#mode').addEventListener('click', openSettings);
+document.querySelectorAll('[data-open-settings]').forEach((b) => b.addEventListener('click', openSettings));
+
+// --------------------------------------------------------------------------------------------------------- start
+
+(async () => {
+  try {
+    state.settings = await api('/api/chat/settings');
+    renderMode();
+  } catch (error) {
+    log.append(errorMessage(`Could not reach PrimeForge: ${error.message}`));
+  }
+  await refreshMemory();
+  input.focus();
+})();

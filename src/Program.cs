@@ -1,7 +1,10 @@
 using PrimeForge;
+using Microsoft.Extensions.FileProviders;
 using Neo4j.Driver;
 
 var builder = WebApplication.CreateBuilder(args);
+var demo = DemoMode.IsOn(builder.Configuration);
+if (demo) DemoMode.Configure(builder);
 
 // Add services to the container.
 builder.Services.AddControllers()
@@ -25,6 +28,11 @@ builder.Services.AddSingleton<DiscourseStore>();
 builder.Services.AddSingleton<IReadingService, ReadingService>();
 builder.Services.AddSingleton<IQuestionAnswerer, QuestionAnswerer>();
 builder.Services.AddSingleton<ISidecarService, SidecarService>();
+
+// The demo chat: PrimeForge alone, or beside Claude or a local Ollama model
+builder.Services.AddSingleton<ILlmClient, ClaudeLlmClient>();
+builder.Services.AddSingleton<ILlmClient, OllamaLlmClient>();
+builder.Services.AddSingleton<ChatService>();
 
 // Hebbian reinforcement
 builder.Services.AddSingleton<ReinforcementConfig>();
@@ -55,14 +63,20 @@ catch (Exception ex)
 }
 
 // Configure the HTTP request pipeline.
-if (app.Environment.IsDevelopment())
+if (app.Environment.IsDevelopment() || demo)
 {
     app.UseSwagger();
     app.UseSwaggerUI();
 }
 
-app.UseHttpsRedirection();
+// The web interface (wwwroot), embedded in the assembly so the published app is a single file
+var ui = new ManifestEmbeddedFileProvider(typeof(Program).Assembly, "wwwroot");
+app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = ui });
+app.UseStaticFiles(new StaticFileOptions { FileProvider = ui });
+
+if (!demo) app.UseHttpsRedirection();
 app.UseAuthorization();
 app.MapControllers();
 
+if (demo) app.Lifetime.ApplicationStarted.Register(() => DemoMode.Announce(app));
 app.Run();

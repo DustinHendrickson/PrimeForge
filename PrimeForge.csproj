@@ -8,7 +8,9 @@
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <!-- The test project lives under this folder: without this, its bin/obj json files are globbed as Content and
          copied into its own output again on every build, nesting deeper until paths exceed the Windows limit -->
-    <DefaultItemExcludes>$(DefaultItemExcludes);tests/**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);tests/**;artifacts/**</DefaultItemExcludes>
+    <!-- The web interface is embedded (see wwwroot below), so the published app is one file -->
+    <GenerateEmbeddedFilesManifest>true</GenerateEmbeddedFilesManifest>
   </PropertyGroup>
 
   <ItemGroup>
@@ -16,6 +18,12 @@
     <Compile Include="src\Api\ParseController.cs" />
     <Compile Include="src\Api\QueryController.cs" />
     <Compile Include="src\Api\SidecarController.cs" />
+    <Compile Include="src\Api\ChatController.cs" />
+    <Compile Include="src\Chat\ChatService.cs" />
+    <Compile Include="src\Chat\ClaudeLlmClient.cs" />
+    <Compile Include="src\Chat\Llm.cs" />
+    <Compile Include="src\Chat\OllamaLlmClient.cs" />
+    <Compile Include="src\Demo\DemoMode.cs" />
     <Compile Include="src\Answering\IQuestionAnswerer.cs" />
     <Compile Include="src\Answering\QuestionAnswerer.cs" />
     <Compile Include="src\Answering\RelationType.cs" />
@@ -72,9 +80,22 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The web interface, served from the assembly (ManifestEmbeddedFileProvider) instead of from disk -->
+    <Content Remove="wwwroot\**" />
+    <EmbeddedResource Include="wwwroot\**" />
+  </ItemGroup>
+
+  <!-- dotnet publish -p:PrimeForgeDemo=true: the packaged demo app (in-memory graph, opens in the browser; see DemoMode) -->
+  <ItemGroup Condition="'$(PrimeForgeDemo)' == 'true'">
+    <RuntimeHostConfigurationOption Include="PrimeForge.Demo" Value="true" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Anthropic" Version="13.21.0" />
+    <PackageReference Include="Microsoft.Extensions.FileProviders.Embedded" Version="8.0.11" />
     <PackageReference Include="Neo4j.Driver" Version="5.14.0" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
-    <PackageReference Include="System.Text.Json" Version="8.0.5" />
+    <PackageReference Include="System.Text.Json" Version="10.0.16" />
     <PackageReference Include="Swashbuckle.AspNetCore" Version="6.5.0" />
   </ItemGroup>
 

@@ -28,6 +28,9 @@ public interface ISemanticEdgeRepository
 
     /// <summary>"Facts with high strength but low confidence" (possible misinformation). Only edges with at least one source.</summary>
     Task<IReadOnlyList<EdgeFact>> GetHighStrengthLowConfidenceAsync(double minRetrievalProbability, double maxConfidence, int limit);
+
+    /// <summary>Every edge, seen from its source end, most recently used first, at most limit (for browsing memory).</summary>
+    Task<IReadOnlyList<EdgeFact>> GetRecentFactsAsync(int limit);
 }
 
 public class EdgeUpsertRequest

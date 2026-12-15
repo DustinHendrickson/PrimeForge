@@ -133,6 +133,30 @@ public class InMemorySemanticEdgeRepository : ISemanticEdgeRepository
         return Task.FromResult(facts);
     }
 
+    public Task<IReadOnlyList<EdgeFact>> GetRecentFactsAsync(int limit)
+    {
+        lock (_lock)
+        {
+            IReadOnlyList<EdgeFact> facts = _edges.Values
+                .OrderByDescending(e => e.LastAccessedAt)
+                .ThenBy(e => e.Id, StringComparer.Ordinal)
+                .Take(limit)
+                .Select(e => ToFact(Copy(e), e.FromNodeId))
+                .ToList();
+            return Task.FromResult(facts);
+        }
+    }
+
+    /// <summary>Forgets everything (the demo's reset).</summary>
+    public void Clear()
+    {
+        lock (_lock)
+        {
+            _nodes.Clear();
+            _edges.Clear();
+        }
+    }
+
     /// <summary>Copies of every edge, ordered by id (for inspection and tests).</summary>
     public IReadOnlyList<SemanticEdge> AllEdges()
     {
