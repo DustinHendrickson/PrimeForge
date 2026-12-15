@@ -30,6 +30,9 @@ public class ClauseReading
 
     public string Tense { get; set; } = string.Empty;
     public string Aspect { get; set; } = string.Empty;
+
+    /// <summary>What the clause's subjects resolved to: an object pronoun in the same clause cannot mean them.</summary>
+    public HashSet<string> SubjectIds { get; } = new(StringComparer.Ordinal);
 }
 
 /// <summary>
@@ -70,9 +73,13 @@ public class ReferentResolver
     public ResolvedNode Resolve(RgNoun noun, NounSlot slot, ClauseReading clause)
     {
         if (noun.NodeId.Length > 0 && _byNodeId.TryGetValue(noun.NodeId, out var known))
+        {
+            if (slot == NounSlot.Subject) clause.SubjectIds.Add(known.Id);
             return new ResolvedNode { Id = known.Id, Name = known.Name, Lemma = known.Lemma, Scope = known.Scope, Noun = noun, Resolution = known.Resolution + " (shared)" };
+        }
 
         var resolved = ResolveFresh(noun, slot, clause);
+        if (slot == NounSlot.Subject) clause.SubjectIds.Add(resolved.Id);
         resolved.Noun = noun;
         if (noun.NodeId.Length > 0) _byNodeId[noun.NodeId] = resolved;
         Remember(resolved, noun, slot);
@@ -102,7 +109,7 @@ public class ReferentResolver
             return Typical("weather", "expletive-it");
 
         if (noun.IsPronoun || noun.Lemma is "this" or "that" && noun.Determiner == null && noun.Modifiers.Count == 0)
-            return ResolvePronoun(noun);
+            return ResolvePronoun(noun, slot, clause);
 
         var lemma = noun.Lemma;
 
@@ -168,10 +175,14 @@ public class ReferentResolver
     /// for the antecedent (a referent established as feminine is never the antecedent of a masculine pronoun).
     /// Among agreeing candidates, tried in order from most recent to oldest: recent subjects first (the subject of the
     /// current or previous sentence is the most salient antecedent); neuter prefers unnamed things over names.
+    /// A plain object pronoun never means its own clause's subject: "Penguins catch fish and eat them" eats the fish
+    /// ("themselves" is how English says the other).
     /// </summary>
-    private ResolvedNode ResolvePronoun(RgNoun noun)
+    private ResolvedNode ResolvePronoun(RgNoun noun, NounSlot slot, ClauseReading clause)
     {
         var lemma = noun.Lemma.ToLowerInvariant();
+        var text = noun.Text.ToLowerInvariant();
+        var disjoint = slot is NounSlot.Object or NounSlot.IndirectObject && !text.EndsWith("self") && !text.EndsWith("selves");
         bool Recent(DiscourseReferent m) => m.SentenceId == _sentenceId || m.SentenceId == _context.PreviousSentenceId;
         bool Agrees(DiscourseReferent m) => noun.Gender == null || m.Gender == null || m.Gender == noun.Gender;
 
@@ -192,7 +203,9 @@ public class ReferentResolver
             },
             _ => new Func<DiscourseReferent, bool>[] { m => m.Scope == EdgeScope.Instance && Agrees(m), _ => true }
         };
-        var antecedent = preferences.Select(LastMention).FirstOrDefault(m => m != null);
+        var antecedent = preferences
+            .Select(prefer => LastMention(m => prefer(m) && !(disjoint && clause.SubjectIds.Contains(m.Id))))
+            .FirstOrDefault(m => m != null);
         if (antecedent != null)
             return new ResolvedNode { Id = antecedent.Id, Name = antecedent.Name, Lemma = antecedent.Lemma, Scope = antecedent.Scope, Resolution = $"pronoun:{lemma}→{antecedent.Id}" };
         return NewReferent(lemma, "pronoun-unresolved");
@@ -231,7 +244,8 @@ public class ReferentResolver
             Plural = noun.IsPronoun ? previous?.Plural ?? noun.IsPlural : noun.IsPlural,
             Proper = noun.IsProperNoun || previous?.Proper == true,
             Person = previous?.Person == true || Lexicon.InNounClass(node.Lemma, "person") || noun.Gender is "masculine" or "feminine",
-            Subject = slot == NounSlot.Subject,
+            // A subject named again as a possessor ("Penguins use their flippers") stays the salient antecedent
+            Subject = slot == NounSlot.Subject || previous is { Subject: true } && (previous.SentenceId == _sentenceId || previous.SentenceId == _context.PreviousSentenceId),
             SentenceId = _sentenceId,
             // The first gender the text establishes sticks; mentions without one (names, "the dog") add nothing
             Gender = previous?.Gender ?? noun.Gender

@@ -7,7 +7,7 @@ namespace PrimeForge;
 /// Used by unit tests and as a fallback when no graph database is configured.
 /// Returns copies so callers cannot mutate stored state without going through UpsertAndReinforceAsync.
 /// </summary>
-public class InMemorySemanticEdgeRepository : ISemanticEdgeRepository
+public class InMemorySemanticEdgeRepository : ILocalGraph
 {
     private readonly IReinforcementEngine _engine;
     private readonly Dictionary<string, SemanticNode> _nodes = new(StringComparer.Ordinal);
@@ -144,6 +144,49 @@ public class InMemorySemanticEdgeRepository : ISemanticEdgeRepository
                 .Select(e => ToFact(Copy(e), e.FromNodeId))
                 .ToList();
             return Task.FromResult(facts);
+        }
+    }
+
+    public Task<SemanticEdge?> GetEdgeByIdAsync(string edgeId)
+    {
+        lock (_lock)
+        {
+            return Task.FromResult(_edges.TryGetValue(edgeId, out var edge) ? Copy(edge) : null);
+        }
+    }
+
+    public Task<SemanticEdge?> ReviseAsync(string edgeId, IReadOnlyList<EdgeSource> sources, IReadOnlyDictionary<string, string> metadata)
+    {
+        lock (_lock)
+        {
+            if (!_edges.TryGetValue(edgeId, out var edge)) return Task.FromResult<SemanticEdge?>(null);
+            edge.Sources = sources.Select(Copy).ToList();
+            edge.Metadata = new Dictionary<string, string>(metadata);
+            edge.Confidence = _engine.ComputeConfidence(edge.Sources);
+            return Task.FromResult<SemanticEdge?>(Copy(edge));
+        }
+    }
+
+    public Task<bool> DeleteEdgeAsync(string edgeId)
+    {
+        lock (_lock)
+        {
+            return Task.FromResult(_edges.Remove(edgeId));
+        }
+    }
+
+    public Task<int> SetSourceReliabilityAsync(string sourceId, double reliability)
+    {
+        lock (_lock)
+        {
+            var changed = 0;
+            foreach (var edge in _edges.Values.Where(e => e.Sources.Any(s => s.SourceId == sourceId)))
+            {
+                foreach (var source in edge.Sources.Where(s => s.SourceId == sourceId)) source.Reliability = reliability;
+                edge.Confidence = _engine.ComputeConfidence(edge.Sources);
+                changed++;
+            }
+            return Task.FromResult(changed);
         }
     }
 

@@ -24,7 +24,8 @@ builder.Services.AddSingleton<ISemanticCompiler, SemanticCompiler>();
 builder.Services.AddSingleton<IProvenanceRecorder, ProvenanceRecorder>();
 builder.Services.AddSingleton<IQueryService, QueryService>();
 builder.Services.AddSingleton<IGroundingPayloadBuilder, GroundingPayloadBuilder>();
-builder.Services.AddSingleton<DiscourseStore>();
+// Every run marks the ids it writes, so a graph that outlives the process never mistakes a new referent for an old one
+builder.Services.AddSingleton(_ => new DiscourseStore(DiscourseStore.NewRun()));
 builder.Services.AddSingleton<IReadingService, ReadingService>();
 builder.Services.AddSingleton<IQuestionAnswerer, QuestionAnswerer>();
 builder.Services.AddSingleton<ISidecarService, SidecarService>();
@@ -34,13 +35,32 @@ builder.Services.AddSingleton<ILlmClient, ClaudeLlmClient>();
 builder.Services.AddSingleton<ILlmClient, OllamaLlmClient>();
 builder.Services.AddSingleton<ChatService>();
 
+// Learning by reading, and a person keeping it honest
+builder.Services.AddSingleton<SourceCatalog>();
+builder.Services.AddSingleton<ReviewQueue>();
+builder.Services.AddSingleton<LibraryService>();
+builder.Services.AddSingleton<ReviewService>();
+builder.Services.AddSingleton<MediaWikiClient>();
+builder.Services.AddSingleton<MoleculeWorkbench>();
+
 // Hebbian reinforcement
 builder.Services.AddSingleton<ReinforcementConfig>();
 builder.Services.AddSingleton<IClock, SystemClock>();
 builder.Services.AddSingleton<IReinforcementEngine, ReinforcementEngine>();
-// PrimeForge:GraphStore = memory keeps the graph in process (nothing persists; no database needed). Default: Neo4j.
-if (string.Equals(builder.Configuration["PrimeForge:GraphStore"], "memory", StringComparison.OrdinalIgnoreCase))
+// PrimeForge:GraphStore picks where the graph lives:
+//   sqlite: one file (PrimeForge:GraphFile, else graph.db in the data folder); nothing to install, survives restarts
+//   memory: in this process only; forgotten on exit
+//   neo4j (the default outside the demo): a Neo4j server on bolt://localhost:7687
+var graphStore = builder.Configuration["PrimeForge:GraphStore"]?.ToLowerInvariant();
+var graphFile = graphStore == "sqlite" ? DataFolder.GraphFile(builder.Configuration) : null;
+if (graphFile != null)
 {
+    builder.Services.AddSingleton<ISemanticEdgeRepository>(services =>
+        new SqliteSemanticEdgeRepository(services.GetRequiredService<IReinforcementEngine>(), graphFile));
+}
+else if (graphStore is "memory" or "sqlite")
+{
+    // sqlite with saving turned off (PrimeForge:DataDirectory empty and no GraphFile) has nowhere to write
     builder.Services.AddSingleton<ISemanticEdgeRepository, InMemorySemanticEdgeRepository>();
 }
 else

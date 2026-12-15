@@ -310,7 +310,7 @@ public static class Lexicon
         ["drink"] = ("drank", "drunk"), ["run"] = ("ran", "run"), ["swim"] = ("swam", "swum"), ["get"] = ("got", "gotten"),
         ["find"] = ("found", "found"), ["tell"] = ("told", "told"), ["speak"] = ("spoke", "spoken"),
         ["write"] = ("wrote", "written"), ["read"] = ("read", "read"), ["sit"] = ("sat", "sat"), ["stand"] = ("stood", "stood"),
-        ["lie"] = ("lay", "lain"), ["fall"] = ("fell", "fallen"), ["hold"] = ("held", "held"), ["bring"] = ("brought", "brought"),
+        ["lie"] = ("lay", "lain"), ["lay"] = ("laid", "laid"), ["fall"] = ("fell", "fallen"), ["hold"] = ("held", "held"), ["bring"] = ("brought", "brought"),
         ["buy"] = ("bought", "bought"), ["catch"] = ("caught", "caught"), ["teach"] = ("taught", "taught"),
         ["leave"] = ("left", "left"), ["lose"] = ("lost", "lost"), ["meet"] = ("met", "met"), ["pay"] = ("paid", "paid"),
         ["put"] = ("put", "put"), ["sleep"] = ("slept", "slept"), ["win"] = ("won", "won"), ["cut"] = ("cut", "cut"),

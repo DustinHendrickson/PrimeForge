@@ -162,6 +162,34 @@ ORDER BY r.id";
 MATCH (:Concept {id: $fromId})-[r {primeType: $primeType}]->(:Concept {id: $toId})
 RETURN r, startNode(r).id AS fromId, endNode(r).id AS toId";
 
+    public static readonly string EdgeById = @"
+MATCH ()-[r]->() WHERE r.id = $edgeId
+RETURN r, startNode(r).id AS fromId, endNode(r).id AS toId";
+
+    /// <summary>Replaces an edge's sources and metadata (a reviewer's correction); confidence is computed by the caller.</summary>
+    public static readonly string ReviseEdge = @"
+MATCH ()-[r]->() WHERE r.id = $edgeId
+SET r.sourceIds = $sourceIds, r.sourceTexts = $sourceTexts, r.sourceTimesMs = $sourceTimesMs,
+    r.sourceReliabilities = $sourceReliabilities, r.sourceProvenanceJson = $sourceProvenanceJson,
+    r.metadataJson = $metadataJson, r.confidence = $confidence
+RETURN r, startNode(r).id AS fromId, endNode(r).id AS toId";
+
+    public static readonly string DeleteEdge = @"
+MATCH ()-[r]->() WHERE r.id = $edgeId
+DELETE r
+RETURN count(*) AS deleted";
+
+    /// <summary>Every claim from one source takes a new reliability; confidence is recomputed as noisy-OR over distinct sources.</summary>
+    public static readonly string SetSourceReliability = @"
+MATCH ()-[r]->() WHERE $sourceId IN r.sourceIds
+SET r.sourceReliabilities = [i IN range(0, size(r.sourceIds) - 1) |
+      CASE WHEN r.sourceIds[i] = $sourceId THEN $reliability ELSE r.sourceReliabilities[i] END]
+WITH r, reduce(acc = [], s IN r.sourceIds | CASE WHEN s IN acc THEN acc ELSE acc + s END) AS distinctIds
+SET r.confidence = 1.0 - reduce(p = 1.0, sid IN distinctIds |
+      p * (1.0 - reduce(m = 0.0, i IN range(0, size(r.sourceIds) - 1) |
+        CASE WHEN r.sourceIds[i] = sid AND r.sourceReliabilities[i] > m THEN r.sourceReliabilities[i] ELSE m END)))
+RETURN count(r) AS changed";
+
     public static readonly string NodeById = "MATCH (c:Concept {id: $nodeId}) RETURN c.id AS id, c.name AS name, c.scope AS scope";
 
     public static readonly string TypicalsOf = @"

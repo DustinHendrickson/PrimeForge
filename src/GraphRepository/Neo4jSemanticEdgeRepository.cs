@@ -130,6 +130,46 @@ public class Neo4jSemanticEdgeRepository : ISemanticEdgeRepository
         return (await ReadAsync(SemanticEdgeCypher.RecentFacts, parameters)).Select(ToFact).ToList();
     }
 
+    public async Task<SemanticEdge?> GetEdgeByIdAsync(string edgeId)
+    {
+        var records = await ReadAsync(SemanticEdgeCypher.EdgeById, new Dictionary<string, object> { ["edgeId"] = edgeId });
+        return records.Count == 0 ? null : ToEdge(records[0]);
+    }
+
+    public async Task<SemanticEdge?> ReviseAsync(string edgeId, IReadOnlyList<EdgeSource> sources, IReadOnlyDictionary<string, string> metadata)
+    {
+        var parameters = new Dictionary<string, object>
+        {
+            ["edgeId"] = edgeId,
+            ["sourceIds"] = sources.Select(s => s.SourceId).ToList(),
+            ["sourceTexts"] = sources.Select(s => s.RawText).ToList(),
+            ["sourceTimesMs"] = sources.Select(s => ToMs(s.Timestamp)).ToList(),
+            ["sourceReliabilities"] = sources.Select(s => s.Reliability ?? _config.DefaultSourceReliability).ToList(),
+            ["sourceProvenanceJson"] = sources.Select(s => s.Provenance == null ? string.Empty : JsonSerializer.Serialize(s.Provenance)).ToList(),
+            ["metadataJson"] = JsonSerializer.Serialize(metadata),
+            ["confidence"] = _engine.ComputeConfidence(sources)
+        };
+        await using var session = _driver.AsyncSession();
+        var records = await session.ExecuteWriteAsync(async tx => await (await tx.RunAsync(SemanticEdgeCypher.ReviseEdge, parameters)).ToListAsync());
+        return records.Count == 0 ? null : ToEdge(records[0]);
+    }
+
+    public async Task<bool> DeleteEdgeAsync(string edgeId)
+    {
+        await using var session = _driver.AsyncSession();
+        var record = await session.ExecuteWriteAsync(async tx =>
+            await (await tx.RunAsync(SemanticEdgeCypher.DeleteEdge, new Dictionary<string, object> { ["edgeId"] = edgeId })).SingleAsync());
+        return record["deleted"].As<long>() > 0;
+    }
+
+    public async Task<int> SetSourceReliabilityAsync(string sourceId, double reliability)
+    {
+        await using var session = _driver.AsyncSession();
+        var record = await session.ExecuteWriteAsync(async tx => await (await tx.RunAsync(SemanticEdgeCypher.SetSourceReliability,
+            new Dictionary<string, object> { ["sourceId"] = sourceId, ["reliability"] = reliability })).SingleAsync());
+        return (int)record["changed"].As<long>();
+    }
+
     private Dictionary<string, object> StrengthParameters() => new()
     {
         ["nowMs"] = ToMs(_clock.UtcNow),

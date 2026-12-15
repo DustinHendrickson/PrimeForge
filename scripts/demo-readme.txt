@@ -14,11 +14,16 @@ http://localhost:5288 (another port if that one is taken; the window says which)
 Windows may warn that the app is from an unknown publisher, because this build is not code-signed.
 Click "More info", then "Run anyway".
 
-Close the console window to stop PrimeForge. Memory lives only while it runs.
+Close the console window to stop PrimeForge. What it learned is saved in the "data" folder beside
+PrimeForge.exe (graph.db for facts, molecules.json for verbs you taught), so it is still there next time.
+"Start over" in the app wipes the facts. To keep nothing on disk, start it with --PrimeForge:GraphStore=memory.
 
 
 Try it
 ------
+Besides the chat, the Read tab teaches it from vetted sources such as Simple English Wikipedia, the
+Review tab lets you confirm, overrule or undo what it learned, and the Scripts tab teaches it new verbs.
+
 1. Teach it:      Birds can fly. Penguins are birds. Penguins cannot fly. Pingu is a penguin.
 2. Ask it:        Can Pingu fly?   Is Pingu a bird?   What is Pingu?
 3. Fool it:       switch the speaker to "As the LLM" and type: Pingu can fly.
@@ -43,4 +48,5 @@ More
 ----
 The API explorer is at /swagger on the same address.
 Options (append to the command line):  --urls http://localhost:6000   --PrimeForge:OpenBrowser=false
+                                       --PrimeForge:DataDirectory=D:\primeforge-data   --PrimeForge:GraphStore=memory
 Source: https://github.com/DustinHendrickson/PrimeForge

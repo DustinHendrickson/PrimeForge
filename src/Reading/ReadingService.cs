@@ -7,7 +7,22 @@ public class DiscourseStore
 {
     private readonly ConcurrentDictionary<string, DiscourseContext> _contexts = new(StringComparer.Ordinal);
 
-    public DiscourseContext GetOrCreate(string conversationId) => _contexts.GetOrAdd(conversationId, id => new DiscourseContext(id));
+    /// <param name="run">
+    /// This process's mark on discourse ids ("dog#chat-7~k3f9a.1", "story:doc:penguin-1~k3f9a.s4"). Counters start
+    /// over with every process, so a graph that outlives it (a file, Neo4j) would otherwise meet "dog#chat-7.1" again
+    /// and take a new dog for an old one. Empty keeps ids plain (tests).
+    /// </param>
+    public DiscourseStore(string run = "") => Run = run;
+
+    public string Run { get; }
+
+    /// <summary>A short random mark for one run of the app.</summary>
+    public static string NewRun() => Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(3)).ToLowerInvariant();
+
+    /// <summary>The discourse id as this run writes it.</summary>
+    public string Scoped(string discourseId) => Run.Length == 0 ? discourseId : $"{discourseId}~{Run}";
+
+    public DiscourseContext GetOrCreate(string conversationId) => _contexts.GetOrAdd(conversationId, id => new DiscourseContext(Scoped(id)));
 
     public DiscourseContext? Find(string conversationId) => _contexts.TryGetValue(conversationId, out var context) ? context : null;
 }
@@ -70,6 +85,8 @@ public class ReadingService : IReadingService
         return result;
     }
 
+    public DiscourseContext NewDiscourse(string discourseId, string speakerId) => new(_discourses.Scoped(discourseId), speakerId);
+
     public DiscourseContext Conversation(string? conversationId, string speakerId, string? addresseeId = null)
     {
         // A conversation id at the API boundary is the only source of non-determinism; everything below is a pure function of it
@@ -81,6 +98,6 @@ public class ReadingService : IReadingService
         return discourse;
     }
 
-    public Task<SemanticResultReinforcement> WriteAsync(SentenceReading sentence, string sourceId, double reliability) =>
-        _graph.ApplySemanticResultAsync(sentence.Result, sourceId, sentence.Text, reliability);
+    public Task<SemanticResultReinforcement> WriteAsync(SentenceReading sentence, string sourceId, double reliability, DocumentRef? document = null) =>
+        _graph.ApplySemanticResultAsync(sentence.Result, sourceId, sentence.Text, reliability, document);
 }

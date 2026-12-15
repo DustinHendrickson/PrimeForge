@@ -150,6 +150,10 @@ public class ChatServiceTests
         Assert.Equal(view.Facts.Count + view.Hidden, everything.Facts.Count);
         Assert.Contains(everything.Facts, f => f.Background && f.Sources.All(s => s.Id == "lexicon"));
 
+        // A search covers all of memory, past the limit, and every word must match
+        var hats = await chat.MemoryAsync(includeBackground: false, limit: 1, query: "pingu  HAT");
+        Assert.Equal("HAS: {Pingu, hat}", Assert.Single(hats.Facts).Line);
+
         Assert.True(chat.Reset());
         Assert.Empty((await chat.MemoryAsync(includeBackground: true, limit: 100)).Facts);
         Assert.Equal(Verdicts.Unknown, (await g.Ask("Can Pingu fly?")).Verdict);

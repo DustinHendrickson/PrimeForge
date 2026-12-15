@@ -14,12 +14,15 @@ namespace PrimeForge;
 public class ScriptEngine : IScriptEngine
 {
     private readonly IClock _clock;
-    private readonly IReadOnlyList<PrimeMolecule> _molecules;
+    private readonly IPrimeScriptRepository _scriptRepository;
+
+    /// <summary>Read per sentence: a person can add molecules while PrimeForge runs.</summary>
+    private IReadOnlyList<PrimeMolecule> _molecules => _scriptRepository.GetAllMolecules();
 
     public ScriptEngine(IClock clock, IPrimeScriptRepository scriptRepository)
     {
         _clock = clock;
-        _molecules = scriptRepository.GetAllMolecules();
+        _scriptRepository = scriptRepository;
     }
 
     public void Evaluate(RgTreeDto rgTree, List<PrimeScript> scripts, SemanticResult result) =>
@@ -148,7 +151,12 @@ public class ScriptEngine : IScriptEngine
 
             // 1. Resolve nouns (subjects first so pronouns in objects can find them)
             CollectNouns(clause);
-            foreach (var (noun, slot, _) in clause.Nouns) clause.Resolved[noun] = _resolver.Resolve(noun, slot, clause.Reading);
+            foreach (var (noun, slot, _) in clause.Nouns)
+            {
+                var resolved = clause.Resolved[noun] = _resolver.Resolve(noun, slot, clause.Reading);
+                if (noun.IsPronoun || resolved.Resolution.StartsWith("pronoun", StringComparison.Ordinal))
+                    _result.Pronouns.Add(new PronounResolution(noun.Text, resolved.Id, resolved.Name, resolved.Resolution));
+            }
             CollectAdjectives(clause);
 
             // 2. Conditions and overrides
@@ -190,7 +198,7 @@ public class ScriptEngine : IScriptEngine
                 switch (child.Relation)
                 {
                     case "conj":
-                        childInherited.AddRange(clause.SelfOperators);
+                        childInherited.AddRange(ConjunctOperators(clause.SelfOperators, child.Tree));
                         break;
                     case "ccomp" or "xcomp":
                         childInherited.AddRange(clause.ContentOperators);
@@ -441,6 +449,17 @@ public class ScriptEngine : IScriptEngine
                 default:
                     throw new InvalidOperationException($"Unknown Prime Script condition test '{c.Test}'.");
             }
+        }
+
+        /// <summary>
+        /// What a conjoined clause shares with the clause before it. "Penguins cannot fly or swim": the second verb has no
+        /// auxiliary of its own, so it shares NOT and CAN. "Penguins cannot fly, but they can swim": it brings its own modal,
+        /// so it shares nothing; and "but" or "yet" mark a contrast, so a negation never carries across them.
+        /// </summary>
+        private static IEnumerable<string> ConjunctOperators(IEnumerable<string> operators, RgTreeDto conjunct)
+        {
+            if (conjunct.Verbs.FirstOrDefault() is { } verb && (verb.Modal != null || verb.Negated)) return Array.Empty<string>();
+            return conjunct.Marker is "but" or "yet" ? operators.Where(op => op != "NOT") : operators;
         }
 
         // ------------------------------------------------------------------ actions

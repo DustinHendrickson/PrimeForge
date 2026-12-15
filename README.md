@@ -8,7 +8,7 @@ This system provides:
 - Deterministic parsing of English sentences into syntax trees
 - Mapping to Residential Grammar (RG) Trees
 - Rule-based semantic compilation using Prime Scripts
-- Graph persistence in Neo4j with full provenance tracking
+- Graph persistence with full provenance tracking: in a SQLite file (nothing to install), in Neo4j, or in memory
 - Query APIs for semantic facts and grounding payloads
 
 ## Try It: the Demo App
@@ -25,15 +25,19 @@ shows a chat at http://localhost:5288:
   a local [Ollama](https://ollama.com) model. Each prompt carries PrimeForge's grounding, and each reply is checked
   sentence by sentence before anything is remembered.
 
-The build is not code-signed, so Windows may warn about an unknown publisher (*More info* → *Run anyway*). Memory
-lives in the process: closing the window forgets everything.
+The **Read**, **Review** and **Scripts** tabs teach it from vetted human writing; see
+[Teaching It by Reading](#teaching-it-by-reading).
+
+The build is not code-signed, so Windows may warn about an unknown publisher (*More info* → *Run anyway*). What it
+learns is saved in `data/graph.db` beside the exe, so it is still there next time; *Start over* in the app wipes it.
+Start it with `--PrimeForge:GraphStore=memory` to keep nothing on disk.
 
 To build it yourself (any [runtime identifier](https://learn.microsoft.com/dotnet/core/rid-catalog), e.g. `linux-x64`):
 ```
 ./scripts/publish-demo.ps1 -Runtime win-x64
 ```
-This writes `artifacts/PrimeForge-<version>-<runtime>.zip`. The demo switch is compiled in, so the app defaults to an
-in-memory graph, answers only on localhost, and opens the browser (`--PrimeForge:OpenBrowser=false` stops that).
+This writes `artifacts/PrimeForge-<version>-<runtime>.zip`. The demo switch is compiled in, so the app defaults to a
+SQLite graph file, answers only on localhost, and opens the browser (`--PrimeForge:OpenBrowser=false` stops that).
 
 ## Architecture
 
@@ -63,6 +67,7 @@ The system consists of the following modules:
 
 - .NET 8.0
 - Neo4j.Driver 5.14.0
+- Microsoft.Data.Sqlite 8.0.11 (the SQLite graph store)
 - Newtonsoft.Json 13.0.3
 - System.Text.Json 10.0.16
 - Anthropic 13.21.0 (the demo chat's Claude client)
@@ -78,14 +83,25 @@ Start the API server (uses Neo4j at `bolt://localhost:7687`):
 dotnet run --project PrimeForge.csproj
 ```
 
-Without a database, keep the graph in process (nothing persists between runs):
+Without a database server, keep the graph in a SQLite file. Nothing to install: the engine ships inside the app.
+The file is `graph.db` in the data folder (`PrimeForge:DataDirectory`, default `data/` beside the app), or
+`PrimeForge:GraphFile`:
+```
+PrimeForge__GraphStore=sqlite dotnet run --project PrimeForge.csproj
+```
+
+Or keep it in process only (nothing persists between runs):
 ```
 PrimeForge__GraphStore=memory dotnet run --project PrimeForge.csproj
 ```
 
+The SQLite file holds nodes and edges as JSON with their lookup columns indexed; any SQLite viewer can open it. One
+PrimeForge at a time should use a file. Each run marks the ids it creates (`dog#chat-7~k3f9a2.1`), so a graph that
+outlives the process never mistakes a new individual for an old one.
+
 The web interface (the demo chat) is served at the root, e.g. http://localhost:5000/. Its API: `POST /api/chat`
 `{ conversationId, text, speaker: "user" | "llm" }`, `GET|POST /api/chat/settings`, `GET /api/memory`,
-`POST /api/memory/reset` (in-memory graph only).
+`POST /api/memory/reset` (SQLite or in-memory graph; a Neo4j graph cannot be wiped from here).
 
 Send a POST request to `/api/parse` with a sentence to process it.
 
@@ -98,10 +114,44 @@ Run unit tests:
 dotnet test tests/PrimeForge.Tests/PrimeForge.Tests.csproj --filter Category=Unit
 ```
 
+Run every test against the SQLite store instead of the in-memory one:
+```
+PRIMEFORGE_TEST_STORE=sqlite dotnet test tests/PrimeForge.Tests/PrimeForge.Tests.csproj
+```
+
 Run integration tests (set `PRIMEFORGE_NEO4J_URI`, and optionally `PRIMEFORGE_NEO4J_USER` / `PRIMEFORGE_NEO4J_PASSWORD`, to a disposable Neo4j 5 database; skipped otherwise):
 ```
 dotnet test tests/PrimeForge.Tests/PrimeForge.Tests.csproj --filter Category=Integration
 ```
+
+## Teaching It by Reading
+
+PrimeForge learns from plain human writing, and a person can check everything it learns. The full design is in
+[docs/learning.md](docs/learning.md): the source curriculum and licences, reinforcement, the reading gate, review,
+and the plan for many instances reaching consensus.
+
+- **Read**: fetch a page from a vetted source, or paste text. The catalog has:
+  - Simple English Wikipedia and Wikijunior (CC BY-SA, credited per page);
+  - USGS Water Science School, NASA Space Place and MedlinePlus health topics (US public domain);
+  - GenericsKB, a weak machine-mined source.
+
+  A **reading gate** keeps only sentences the reader understands: short ones, without subordinate clauses or unclear
+  pronouns. In strict mode that is about one sentence in six from encyclopedia prose. Each skipped sentence is kept
+  with its reason, and the gaps report says which verbs to teach next. Every stored fact records its document, URL,
+  sentence and Prime Script.
+- **Reinforcement**: reading a fact again makes it easier to recall (strength). Only a new *independent* source makes
+  it more believed (confidence, a noisy-OR over witnesses). Simple Wikipedia and Wikijunior are one origin, so their
+  agreement counts once.
+- **Review**: on any fact, a named reviewer can do one of these:
+  - **Confirm** it (adds a strong witness);
+  - **Overrule** it (it stays on record but never decides answers; the opposite is stored);
+  - mark it **Misread** (the reader's evidence is withdrawn);
+  - **Undo** their verdict.
+
+  Disputed sentences queue for review. Reviewers can also **teach** sentences directly and re-weigh a whole source.
+- **Scripts**: try a sentence without storing it, or write a prime molecule for a new verb (LICK = TOUCH +
+  INSTRUMENT tongue) with example sentences. It is saved only if every example passes, to `molecules.json` in the
+  data directory.
 
 ## Working with Prime Scripts
 
@@ -135,6 +185,14 @@ example sentences with the Prime Story Storage lines they must (`expect`) and mu
 - `POST /api/query/check` — check statements against what has been read, writing nothing (see below).
 - `POST /api/query/context` — grounding context for an LLM prompt: activated concepts and facts with confidence, strength and sources.
 - `GET /api/query/about/{name}`, `associations/{name}`, `suspect`, `activate`, `POST /api/query/feedback`.
+- Library: `GET /api/library/sources`, `POST /api/library/sources`, `POST /api/library/sources/{id}/reliability`,
+  `POST /api/library/fetch` (`{ "sourceId", "title", "strictness" }`), `POST /api/library/read` (pasted text),
+  `GET /api/library/documents`, `documents/{id}`, `gaps`.
+- Review: `GET /api/review/queue`, `POST /api/review/queue/{id}/dismiss`,
+  `POST /api/review/{confirm|overrule|retract|misread}` (`{ "edgeId", "reviewer", "note" }`),
+  `POST /api/review/teach` (`{ "text", "reviewer" }`), `GET /api/review/misreads`.
+- Scripts: `GET /api/scripts`, `POST /api/scripts/try` (`{ "sentence", "strictness", "topic" }`),
+  `POST /api/scripts/molecules`, `DELETE /api/scripts/molecules/{name}`.
 
 ## Asking Questions
 

@@ -1,24 +1,29 @@
 namespace PrimeForge.Tests;
 
 /// <summary>
-/// The whole stack (normalizer → parser → RG Tree → Prime Scripts → reinforcement) over the in-memory repository
-/// with a manual clock. Sentences are read as text, exactly as the API reads them.
+/// The whole stack (normalizer → parser → RG Tree → Prime Scripts → reinforcement) over a local graph with a manual
+/// clock. Sentences are read as text, exactly as the API reads them. The graph is in memory, or an in-memory SQLite
+/// database when PRIMEFORGE_TEST_STORE=sqlite (to run every test against the SQLite store).
 /// </summary>
 public class TestGraph
 {
     public static readonly DateTime Start = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
-    public TestGraph(ReinforcementConfig? config = null)
+    /// <param name="scripts">A repository of its own, for tests that add or remove molecules (the default is shared).</param>
+    /// <param name="store">The graph to use, given the engine (default: see the class summary).</param>
+    /// <param name="run">This "process"'s mark on discourse ids (empty keeps them plain: dog#t.1).</param>
+    public TestGraph(ReinforcementConfig? config = null, PrimeScriptRepository? scripts = null,
+        Func<ReinforcementEngine, ILocalGraph>? store = null, string run = "")
     {
         Config = config ?? new ReinforcementConfig();
         Clock = new ManualClock(Start);
         Engine = new ReinforcementEngine(Config, Clock);
-        Repository = new InMemorySemanticEdgeRepository(Engine);
+        Repository = store?.Invoke(Engine) ?? DefaultStore(Engine);
         Service = new SemanticGraphService(Repository, Engine, Clock, Config);
         Activation = new SpreadingActivationEngine(Repository, Engine, Config);
-        Scripts = Shared.Scripts;
+        Scripts = scripts ?? Shared.Scripts;
         Compiler = new SemanticCompiler(new ScriptEngine(Clock, Scripts), Scripts);
-        Discourses = new DiscourseStore();
+        Discourses = new DiscourseStore(run);
         Reading = new ReadingService(new Normalizer(), new SyntaxParser(new Tokenizer()), new RgTreeBuilder(), Compiler, Service,
             Discourses, Config);
         Answerer = new QuestionAnswerer(Reading, Discourses, Repository, Service, Clock, Config);
@@ -29,7 +34,7 @@ public class TestGraph
     public ReinforcementConfig Config { get; }
     public ManualClock Clock { get; }
     public ReinforcementEngine Engine { get; }
-    public InMemorySemanticEdgeRepository Repository { get; }
+    public ILocalGraph Repository { get; }
     public SemanticGraphService Service { get; }
     public SpreadingActivationEngine Activation { get; }
     public PrimeScriptRepository Scripts { get; }
@@ -71,6 +76,11 @@ public class TestGraph
         var node = await Repository.GetNodeAsync(nodeId);
         return node != null && string.Equals(node.Name, name, StringComparison.OrdinalIgnoreCase);
     }
+
+    private static ILocalGraph DefaultStore(ReinforcementEngine engine) =>
+        string.Equals(Environment.GetEnvironmentVariable("PRIMEFORGE_TEST_STORE"), "sqlite", StringComparison.OrdinalIgnoreCase)
+            ? new SqliteSemanticEdgeRepository(engine, ":memory:")
+            : new InMemorySemanticEdgeRepository(engine);
 
     private static class Shared
     {

@@ -13,6 +13,12 @@
       <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="currentColor"/><path d="M9 22 16 9l7 13z" fill="none" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/><circle cx="16" cy="9" r="3" fill="#fff"/><circle cx="9" cy="22" r="3" fill="#fff"/><circle cx="23" cy="22" r="3" fill="#fff"/></svg>
       <span>PrimeForge</span>
     </div>
+    <nav class="tabs" role="tablist" aria-label="Views">
+      <button id="tab-chat" role="tab" type="button" data-view="chat" aria-controls="view-chat" aria-selected="true">Chat</button>
+      <button id="tab-read" role="tab" type="button" data-view="read" aria-controls="view-read" aria-selected="false" tabindex="-1">Read</button>
+      <button id="tab-review" role="tab" type="button" data-view="review" aria-controls="view-review" aria-selected="false" tabindex="-1">Review <span id="review-badge" class="count-badge alert" hidden>0</span></button>
+      <button id="tab-scripts" role="tab" type="button" data-view="scripts" aria-controls="view-scripts" aria-selected="false" tabindex="-1">Scripts</button>
+    </nav>
     <button id="mode" class="mode" type="button" title="Choose who replies">
       <span class="dot" aria-hidden="true"></span><span id="mode-label">PrimeForge only</span>
     </button>
@@ -25,7 +31,7 @@
   </header>
 
   <main class="layout">
-    <section class="chat" aria-label="Conversation">
+    <section id="view-chat" class="chat view" role="tabpanel" aria-labelledby="tab-chat">
       <div id="log" class="log" aria-live="polite">
         <section class="intro" aria-labelledby="intro-title">
           <h1 id="intro-title">Teach it. Ask it. Try to fool it.</h1>
@@ -64,6 +70,168 @@
       </form>
     </section>
 
+    <!-- Read: learn from vetted, human-written sources -->
+    <section id="view-read" class="view pane" role="tabpanel" aria-labelledby="tab-read" hidden>
+      <header class="pane-head">
+        <h1>Read vetted sources</h1>
+        <p>PrimeForge reads human-written reference text one sentence at a time. It learns only what it can read reliably and says why it skipped the rest. Each source counts as one witness. A source repeating a fact makes it stronger, but only a second, independent source makes it more certain.</p>
+      </header>
+
+      <form id="read-form" class="panel-card" autocomplete="off">
+        <div class="form-grid">
+          <label>Source <select id="read-source"></select></label>
+          <label>Strictness
+            <select id="read-strictness">
+              <option value="strict">Strict: short, plain sentences only</option>
+              <option value="normal">Normal</option>
+              <option value="lenient">Lenient: anything with a fact</option>
+            </select>
+          </label>
+        </div>
+        <p id="read-source-note" class="note"></p>
+        <div class="segmented" role="group" aria-label="How to get the text">
+          <button type="button" data-read-mode="fetch" aria-pressed="true">Fetch by title</button>
+          <button type="button" data-read-mode="paste" aria-pressed="false">Paste text</button>
+        </div>
+        <div id="read-fetch" class="stack">
+          <label>Article title <input id="read-title" placeholder="Penguin" spellcheck="false"></label>
+          <div id="read-suggestions" class="chips small"></div>
+        </div>
+        <div id="read-paste" class="stack" hidden>
+          <div class="form-grid">
+            <label>Title <input id="read-paste-title" placeholder="What the text is about, e.g. Penguin"></label>
+            <label>Link (optional) <input id="read-url" type="url" placeholder="https://"></label>
+          </div>
+          <label>Text <textarea id="read-text" rows="7" placeholder="Paste the article text here"></textarea></label>
+        </div>
+        <div class="form-actions">
+          <button id="read-go" class="primary" type="submit">Read</button>
+          <span id="read-status" class="note" role="status"></span>
+        </div>
+      </form>
+
+      <div id="read-result"></div>
+
+      <div class="pane-columns">
+        <section aria-labelledby="documents-title">
+          <h2 id="documents-title">Documents read</h2>
+          <ol id="documents" class="plain-list"></ol>
+        </section>
+        <section aria-labelledby="gaps-title">
+          <h2 id="gaps-title">What it could not read yet</h2>
+          <p class="note">These gaps are where to write the next Prime Scripts and molecules.</p>
+          <ol id="gaps" class="plain-list"></ol>
+        </section>
+      </div>
+
+      <details class="panel-card sources-card">
+        <summary><h2>Sources and how far each is trusted</h2></summary>
+        <p class="note">Changing a source's reliability re-weighs every fact it gave. Sources from one origin share a witness, so their reliability is set together.</p>
+        <p id="sources-status" class="note" role="status"></p>
+        <div class="table-wrap"><table id="sources-table" class="sources-table"></table></div>
+      </details>
+    </section>
+
+    <!-- Review: verify, overrule or reteach -->
+    <section id="view-review" class="view pane" role="tabpanel" aria-labelledby="tab-review" hidden>
+      <header class="pane-head">
+        <h1>Review what it learned</h1>
+        <p>Every verdict is signed with your name and stored as evidence at reviewer reliability, so it can be seen, weighed and undone. You can review any fact from the Memory panel too.</p>
+        <dl class="verdict-key">
+          <div><dt>Confirm</dt><dd>You vouch for the fact. It counts as one more strong witness.</dd></div>
+          <div><dt>Overrule</dt><dd>The fact is wrong. It stays on record but no longer decides answers, and the opposite is stored under your name.</dd></div>
+          <div><dt>Misread</dt><dd>The source never said it. The reader's support is withdrawn and the sentence is kept as an example for script authors.</dd></div>
+          <div><dt>Undo review</dt><dd>Takes back your confirm or overrule. The fact stands as its sources left it.</dd></div>
+        </dl>
+      </header>
+
+      <label class="reviewer">Your name <input id="reviewer-name" placeholder="e.g. Ana" spellcheck="false" autocomplete="nickname"></label>
+
+      <section aria-labelledby="queue-title">
+        <h2 id="queue-title">Disputed sentences <span id="queue-count" class="memory-count"></span></h2>
+        <ol id="queue" class="plain-list"></ol>
+      </section>
+
+      <section aria-labelledby="teach-title">
+        <h2 id="teach-title">Teach or correct</h2>
+        <form id="teach-form" class="panel-card" autocomplete="off">
+          <label>Sentences, checked against memory and stored under your name <textarea id="teach-text" rows="3" placeholder="Penguins cannot fly. Penguins are birds."></textarea></label>
+          <div class="form-actions"><button class="primary" type="submit">Teach</button><span id="teach-status" class="note" role="status"></span></div>
+        </form>
+        <div id="teach-result"></div>
+      </section>
+
+      <section aria-labelledby="misreads-title">
+        <h2 id="misreads-title">Misreads</h2>
+        <p class="note">Facts a reviewer said the source never stated, with the sentence and the script that produced them.</p>
+        <ol id="misreads" class="plain-list"></ol>
+      </section>
+    </section>
+
+    <!-- Scripts: try sentences, write molecules -->
+    <section id="view-scripts" class="view pane" role="tabpanel" aria-labelledby="tab-scripts" hidden>
+      <header class="pane-head">
+        <h1>Prime Scripts and molecules</h1>
+        <p>Prime Scripts turn a sentence's grammar into facts built from semantic primes. Molecules define verbs in primes: <i>walk</i> is MOVE using legs that touch the ground. Try a sentence to see which scripts fire and whether the reader would learn from it. Then write a molecule for a verb it does not know.</p>
+      </header>
+
+      <form id="try-form" class="panel-card" autocomplete="off">
+        <label>Sentence <textarea id="try-text" rows="2" placeholder="Penguins lay eggs on the ice."></textarea></label>
+        <div class="form-grid">
+          <label>About (an article title, optional) <input id="try-topic" placeholder="Penguin" spellcheck="false"></label>
+          <label>Strictness
+            <select id="try-strictness"><option value="strict">Strict</option><option value="normal">Normal</option><option value="lenient">Lenient</option></select>
+          </label>
+        </div>
+        <div class="form-actions"><button class="primary" type="submit">Try it</button><span class="note">Nothing is stored.</span></div>
+      </form>
+      <div id="try-result"></div>
+
+      <section aria-labelledby="molecule-title">
+        <h2 id="molecule-title">Write a molecule</h2>
+        <form id="molecule-form" class="panel-card" autocomplete="off">
+          <div class="form-grid">
+            <label>Name <input id="mol-name" placeholder="LICK" spellcheck="false"></label>
+            <label>Verbs it defines <input id="mol-verbs" placeholder="lick, lap" spellcheck="false"></label>
+          </div>
+          <label>Description <input id="mol-description" placeholder="TOUCH with the tongue"></label>
+          <fieldset class="rows-field">
+            <legend>Components: what the verb means, in primes</legend>
+            <div id="mol-components" class="rows"></div>
+            <button id="mol-add-component" class="link" type="button">Add a component</button>
+            <p class="note">From and to can name <span id="mol-references"></span>.</p>
+          </fieldset>
+          <fieldset class="rows-field">
+            <legend>Examples: how the molecule is checked</legend>
+            <div id="mol-examples" class="rows"></div>
+            <button id="mol-add-example" class="link" type="button">Add an example</button>
+          </fieldset>
+          <div class="form-actions">
+            <button type="submit" value="test">Test</button>
+            <button class="primary" type="submit" value="save">Test and save</button>
+            <span id="molecule-status" class="note" role="status"></span>
+          </div>
+        </form>
+        <div id="molecule-result"></div>
+      </section>
+
+      <section aria-labelledby="custom-title">
+        <h2 id="custom-title">Your molecules</h2>
+        <p id="molecule-file" class="note"></p>
+        <ol id="custom-molecules" class="plain-list"></ol>
+      </section>
+
+      <details class="panel-card">
+        <summary><h2>Built-in molecules <span id="builtin-count" class="memory-count"></span></h2></summary>
+        <ol id="builtin-molecules" class="plain-list"></ol>
+      </details>
+      <details class="panel-card">
+        <summary><h2>All Prime Scripts <span id="scripts-count" class="memory-count"></span></h2></summary>
+        <input id="scripts-filter" type="search" placeholder="Filter by name, prime or description" aria-label="Filter scripts">
+        <ol id="scripts-list" class="plain-list"></ol>
+      </details>
+    </section>
+
     <aside id="memory" class="memory" aria-labelledby="memory-title">
       <div class="memory-head">
         <h2 id="memory-title">Memory</h2>
@@ -75,7 +243,7 @@
         <label class="check"><input id="memory-background" type="checkbox"> Show background knowledge</label>
       </div>
       <ol id="facts" class="facts"></ol>
-      <p class="legend"><span><span class="key strong"></span>Trusted enough to decide answers</span><span><span class="key weak"></span>Weak: only an LLM said it</span></p>
+      <p class="legend"><span><span class="key strong"></span>Trusted enough to decide answers</span><span><span class="key weak"></span>Weak: low reliability or overruled</span><span>Click a fact for its sources and to review it</span></p>
     </aside>
   </main>
 
@@ -114,5 +282,6 @@
   </dialog>
 
   <script src="app.js"></script>
+  <script src="learn.js"></script>
 </body>
 </html>

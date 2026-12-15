@@ -19,10 +19,18 @@
     <Compile Include="src\Api\QueryController.cs" />
     <Compile Include="src\Api\SidecarController.cs" />
     <Compile Include="src\Api\ChatController.cs" />
+    <Compile Include="src\Api\LibraryController.cs" />
+    <Compile Include="src\Api\ReviewController.cs" />
+    <Compile Include="src\Api\ScriptsController.cs" />
+    <Compile Include="src\Library\Library.cs" />
+    <Compile Include="src\Library\LibraryService.cs" />
+    <Compile Include="src\Library\MoleculeWorkbench.cs" />
+    <Compile Include="src\Review\ReviewService.cs" />
     <Compile Include="src\Chat\ChatService.cs" />
     <Compile Include="src\Chat\ClaudeLlmClient.cs" />
     <Compile Include="src\Chat\Llm.cs" />
     <Compile Include="src\Chat\OllamaLlmClient.cs" />
+    <Compile Include="src\Demo\DataFolder.cs" />
     <Compile Include="src\Demo\DemoMode.cs" />
     <Compile Include="src\Answering\IQuestionAnswerer.cs" />
     <Compile Include="src\Answering\QuestionAnswerer.cs" />
@@ -33,6 +41,7 @@
     <Compile Include="src\GraphRepository\ISemanticEdgeRepository.cs" />
     <Compile Include="src\GraphRepository\Neo4jSemanticEdgeRepository.cs" />
     <Compile Include="src\GraphRepository\SemanticEdgeCypher.cs" />
+    <Compile Include="src\GraphRepository\SqliteSemanticEdgeRepository.cs" />
     <Compile Include="src\GroundingPayload\GroundingPayloadBuilder.cs" />
     <Compile Include="src\GroundingPayload\IGroundingPayloadBuilder.cs" />
     <Compile Include="src\Lexicon\Lexicon.cs" />
@@ -92,6 +101,7 @@
 
   <ItemGroup>
     <PackageReference Include="Anthropic" Version="13.21.0" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.11" />
     <PackageReference Include="Microsoft.Extensions.FileProviders.Embedded" Version="8.0.11" />
     <PackageReference Include="Neo4j.Driver" Version="5.14.0" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />

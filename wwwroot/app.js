@@ -1,4 +1,5 @@
-// PrimeForge demo chat. Talks to the local API: /api/chat, /api/chat/settings, /api/memory.
+// PrimeForge demo chat. Talks to the local API: /api/chat, /api/chat/settings, /api/memory, /api/review.
+// learn.js adds the Read, Review and Scripts tabs on top of the helpers defined here.
 'use strict';
 
 const $ = (selector) => document.querySelector(selector);
@@ -52,6 +53,8 @@ const state = {
   memory: null,
   known: null, // edge id -> confidence at the last refresh (null until the first one)
   fresh: new Set(),
+  open: new Set(), // facts expanded in the memory panel, kept open across refreshes
+  reviewed: new Map(), // edge id -> what the last review of it said
 };
 sessionStorage.setItem('primeforge.conversation', state.conversationId);
 
@@ -371,17 +374,82 @@ function sourceChips(sources) {
   }));
 }
 
+// ------------------------------------------------------------------------------------------------------- review
+
+const REVIEW_LABELS = { confirmed: 'Confirmed', overruled: 'Overruled', misread: 'Misread' };
+
+function reviewerName() {
+  return localStorage.getItem('primeforge.reviewer') || '';
+}
+
+/** Something changed memory: every view that shows it refreshes. */
+function memoryChanged() {
+  document.dispatchEvent(new CustomEvent('primeforge:changed'));
+}
+
+/** Confirm, overrule or misread one fact; returns the server's message. */
+async function reviewFact(action, edgeId, note) {
+  const result = await api(`/api/review/${action}`, {
+    method: 'POST',
+    body: JSON.stringify({ edgeId, reviewer: reviewerName() || null, note: note || null }),
+  });
+  memoryChanged();
+  return result;
+}
+
+/** Confirm / Overrule / Misread (and Undo, once reviewed) buttons with a status line, for a fact anywhere on the page. */
+function reviewButtons(edgeId, onDone, fact) {
+  const status = el('span', { class: 'note', role: 'status', text: state.reviewed.get(edgeId) || '' });
+  const act = (action, label) => el('button', {
+    type: 'button',
+    class: `review-btn ${action}`,
+    text: label,
+    onclick: async (event) => {
+      event.stopPropagation();
+      if (action === 'misread' && !confirm('Withdraw what the reader took from the source for this fact? With no reviewer behind it, the fact is removed.')) return;
+      const buttons = event.currentTarget.parentElement.querySelectorAll('button');
+      buttons.forEach((b) => { b.disabled = true; });
+      status.textContent = 'Saving…';
+      try {
+        const result = await reviewFact(action, edgeId);
+        status.textContent = result.message;
+        state.reviewed.set(edgeId, result.message);
+        if (result.opposite) state.reviewed.set(result.opposite.edgeId, `Written by the overrule of ${result.fact?.line || 'a fact'}.`);
+        onDone?.(result);
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        buttons.forEach((b) => { b.disabled = false; });
+      }
+    },
+  });
+  const undoable = fact && ((fact.review && fact.review !== 'misread') || fact.sources.some((s) => s.id.startsWith('reviewer')));
+  return el('div', { class: 'review-actions' },
+    act('confirm', 'Confirm'), act('overrule', 'Overrule'), act('misread', 'Misread'), undoable ? act('retract', 'Undo review') : null, status);
+}
+
+function sourceLine(source) {
+  const where = [source.id, source.document].filter(Boolean).join(' · ');
+  return el('div', null, el('q', { text: source.text }), ' (',
+    source.url ? el('a', { href: source.url, target: '_blank', rel: 'noopener', text: where }) : where,
+    source.script ? el('span', { class: 'tag', text: ` · ${source.script}` }) : null, ')');
+}
+
 function factItem(fact) {
-  const weak = !fact.background && fact.confidence < 0.5;
-  const more = el('div', { class: 'fact-more', hidden: true },
-    [...new Set(fact.sources.map((s) => `${s.id}\u0000${s.text}`))].filter((k) => k.split('\u0000')[1]).map((key) => {
-      const [id, text] = key.split('\u0000');
-      return el('div', null, el('q', { text }), ` (${id})`);
-    }),
-    el('div', { text: `${fact.scope} · strength ${pct(fact.strength)} · reinforced ${fact.reinforcementCount}×` }),
-    el('div', null, el('code', { text: fact.line })));
-  const head = el('button', { class: 'fact-head', type: 'button', 'aria-expanded': 'false', title: 'Show sources' },
-    el('span', { class: 'fact-line' }, el('span', { class: 'node', text: fact.from }), el('span', { class: 'rel', text: fact.type }), el('span', { class: 'node', text: fact.to })),
+  const weak = !fact.background && (fact.confidence < 0.5 || fact.review === 'overruled');
+  const seen = new Set();
+  const quoted = fact.sources.filter((s) => s.text && !seen.has(`${s.id}\u0000${s.text}`) && seen.add(`${s.id}\u0000${s.text}`));
+  const witnesses = fact.witnesses || 0;
+  const open = state.open.has(fact.edgeId);
+  const more = el('div', { class: 'fact-more', hidden: !open },
+    quoted.map(sourceLine),
+    el('div', { text: `${fact.scope} · ${witnesses} witness${witnesses === 1 ? '' : 'es'} · strength ${pct(fact.strength)} · reinforced ${fact.reinforcementCount}×` }),
+    fact.review ? el('div', { text: `${REVIEW_LABELS[fact.review] || fact.review}${fact.reviewedBy ? ` by ${fact.reviewedBy}` : ''}` }) : null,
+    el('div', null, el('code', { text: fact.line })),
+    fact.background ? null : reviewButtons(fact.edgeId, null, fact));
+  const head = el('button', { class: 'fact-head', type: 'button', 'aria-expanded': String(open), title: 'Show sources' },
+    el('span', { class: 'fact-line' }, el('span', { class: 'node', text: fact.from }), el('span', { class: 'rel', text: fact.type }), el('span', { class: 'node', text: fact.to }),
+      fact.review ? el('span', { class: `review-tag ${fact.review}`, text: REVIEW_LABELS[fact.review] || fact.review }) : null),
     el('span', { class: 'conf', title: `Confidence ${fact.confidence.toFixed(2)}` },
       el('span', { class: 'meter' }, el('span', { style: `width:${Math.round(fact.confidence * 100)}%` })),
       fact.confidence.toFixed(2)));
@@ -389,16 +457,19 @@ function factItem(fact) {
     const open = head.getAttribute('aria-expanded') === 'true';
     head.setAttribute('aria-expanded', String(!open));
     more.hidden = open;
+    if (open) state.open.delete(fact.edgeId);
+    else state.open.add(fact.edgeId);
   });
-  const classes = ['fact', weak ? 'weak' : '', fact.background ? 'background' : '', state.fresh.has(fact.edgeId) ? 'fresh' : ''];
+  const classes = ['fact', weak ? 'weak' : '', fact.review === 'overruled' ? 'overruled' : '', fact.background ? 'background' : '', state.fresh.has(fact.edgeId) ? 'fresh' : ''];
   return el('li', { class: classes.filter(Boolean).join(' ') }, head, el('div', { class: 'sources' }, sourceChips(fact.sources)), more);
 }
 
 function renderMemory() {
   const view = state.memory;
   if (!view) return;
-  const filter = filterInput.value.trim().toLowerCase();
-  const facts = view.facts.filter((f) => !filter || `${f.from} ${f.type} ${f.to} ${f.line}`.toLowerCase().includes(filter));
+  // The server filters all of memory; this keeps the list right while the next answer is on its way
+  const terms = filterInput.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const facts = view.facts.filter((f) => terms.every((t) => `${f.from} ${f.type} ${f.to}`.toLowerCase().includes(t)));
   factsList.replaceChildren(...(facts.length
     ? facts.map(factItem)
     : [el('li', { class: 'empty', text: view.facts.length ? 'No fact matches the filter.' : 'Nothing yet. Tell PrimeForge something.' })]));
@@ -410,7 +481,9 @@ function renderMemory() {
 
 async function refreshMemory() {
   try {
-    const view = await api(`/api/memory?background=${backgroundToggle.checked}&limit=500`);
+    const query = filterInput.value.trim();
+    const view = await api(`/api/memory?background=${backgroundToggle.checked}&limit=500${query ? `&q=${encodeURIComponent(query)}` : ''}`);
+    if (query !== filterInput.value.trim()) return; // typed on since: a newer refresh is coming
     const known = new Map(view.facts.map((f) => [f.edgeId, f.confidence]));
     state.fresh = new Set(state.known == null ? [] : view.facts
       .filter((f) => !state.known.has(f.edgeId) || Math.abs(state.known.get(f.edgeId) - f.confidence) > 1e-9)
@@ -418,12 +491,21 @@ async function refreshMemory() {
     state.known = known;
     state.memory = view;
     renderMemory();
+    document.dispatchEvent(new CustomEvent('primeforge:memory'));
   } catch (error) {
     factsList.replaceChildren(el('li', { class: 'empty', text: `Could not read memory: ${error.message}` }));
   }
 }
 
-filterInput.addEventListener('input', () => { state.fresh = new Set(); renderMemory(); });
+let filterTimer = null;
+filterInput.addEventListener('input', () => {
+  state.fresh = new Set();
+  renderMemory();
+  clearTimeout(filterTimer);
+  // A different filter shows different facts: none of them is "new"
+  filterTimer = setTimeout(() => { state.known = null; refreshMemory(); }, 250);
+});
+document.addEventListener('primeforge:changed', () => refreshMemory());
 backgroundToggle.addEventListener('change', () => { state.known = null; refreshMemory(); });
 
 const memoryPanel = $('#memory');
@@ -435,7 +517,7 @@ $('#memory-toggle').addEventListener('click', () => setMemoryOpen(!memoryPanel.c
 $('#memory-close').addEventListener('click', () => setMemoryOpen(false));
 
 $('#reset').addEventListener('click', async () => {
-  if (state.busy || !confirm('Forget everything PrimeForge has learned, and start a new conversation?')) return;
+  if (state.busy || !confirm('Forget everything PrimeForge has learned, including documents read and the review queue, and start a new conversation? Saved facts are deleted and cannot be recovered. Molecules you saved are kept.')) return;
   try {
     await api('/api/memory/reset', { method: 'POST' });
   } catch (error) {
@@ -446,7 +528,7 @@ $('#reset').addEventListener('click', async () => {
   sessionStorage.setItem('primeforge.conversation', state.conversationId);
   log.querySelectorAll('.turn, .msg.error').forEach((node) => node.remove());
   state.known = null;
-  await refreshMemory();
+  memoryChanged();
   log.scrollTop = 0;
   input.focus();
 });

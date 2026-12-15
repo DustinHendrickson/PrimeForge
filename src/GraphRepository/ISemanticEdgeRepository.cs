@@ -31,6 +31,31 @@ public interface ISemanticEdgeRepository
 
     /// <summary>Every edge, seen from its source end, most recently used first, at most limit (for browsing memory).</summary>
     Task<IReadOnlyList<EdgeFact>> GetRecentFactsAsync(int limit);
+
+    /// <summary>The edge with this id (from|type|to), or null.</summary>
+    Task<SemanticEdge?> GetEdgeByIdAsync(string edgeId);
+
+    /// <summary>
+    /// A reviewer's correction: replaces the edge's sources and metadata and recomputes its confidence from the sources
+    /// left. Strength (the access history) is untouched. Null when there is no such edge.
+    /// </summary>
+    Task<SemanticEdge?> ReviseAsync(string edgeId, IReadOnlyList<EdgeSource> sources, IReadOnlyDictionary<string, string> metadata);
+
+    /// <summary>Removes the edge (a misreading with no source left). False when there was none.</summary>
+    Task<bool> DeleteEdgeAsync(string edgeId);
+
+    /// <summary>Re-weighs one source everywhere: every claim it made takes the new reliability, and confidence is recomputed. Returns the edges changed.</summary>
+    Task<int> SetSourceReliabilityAsync(string sourceId, double reliability);
+}
+
+/// <summary>A graph this process owns (in memory or in a local file): it can be listed whole and wiped.</summary>
+public interface ILocalGraph : ISemanticEdgeRepository
+{
+    /// <summary>Forgets everything (the demo's Start over).</summary>
+    void Clear();
+
+    /// <summary>Every edge, ordered by id (for inspection and tests).</summary>
+    IReadOnlyList<SemanticEdge> AllEdges();
 }
 
 public class EdgeUpsertRequest

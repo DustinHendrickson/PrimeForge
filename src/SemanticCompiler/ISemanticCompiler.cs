@@ -10,9 +10,15 @@ public class SemanticResult
     /// <summary>Every clause's story instance (main clause first).</summary>
     public List<StoryInstance> Stories { get; set; } = new();
 
+    /// <summary>Every pronoun and demonstrative in the sentence and what it was taken to mean (for judging a reading).</summary>
+    public List<PronounResolution> Pronouns { get; set; } = new();
+
     /// <summary>Prime Story Storage rendering: one "TYPE: {Subject, Object}" line per fact.</summary>
     public List<string> ToStoryStorage() => Triples.Select(t => t.ToString()).ToList();
 }
+
+/// <summary>"they" → penguin: how one pronoun was read.</summary>
+public record PronounResolution(string Word, string NodeId, string Name, string Resolution);
 
 public class TripleFact
 {
