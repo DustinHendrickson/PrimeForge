@@ -19,6 +19,11 @@ public class PrimeScriptRepository : IPrimeScriptRepository
     };
 
     private readonly PrimeScriptLibrary _library;
+    private readonly HashSet<string> _builtInMolecules;
+    private readonly object _moleculeLock = new();
+
+    /// <summary>Replaced, never changed in place, so a sentence being read keeps the list it started with.</summary>
+    private volatile List<PrimeMolecule> _molecules;
 
     public PrimeScriptRepository() : this(LoadEmbedded()) { }
 
@@ -26,6 +31,8 @@ public class PrimeScriptRepository : IPrimeScriptRepository
     {
         Validate(library);
         _library = library;
+        _molecules = library.Molecules.ToList();
+        _builtInMolecules = library.Molecules.Select(m => m.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
     public static PrimeScriptRepository FromFile(string path) => new(Parse(File.ReadAllText(path)));
@@ -37,7 +44,30 @@ public class PrimeScriptRepository : IPrimeScriptRepository
 
     public List<PrimeScript> GetAllScripts() => _library.Scripts;
 
-    public List<PrimeMolecule> GetAllMolecules() => _library.Molecules;
+    public List<PrimeMolecule> GetAllMolecules() => _molecules;
+
+    public bool IsBuiltIn(string moleculeName) => _builtInMolecules.Contains(moleculeName);
+
+    public void AddMolecule(PrimeMolecule molecule)
+    {
+        if (IsBuiltIn(molecule.Name)) throw new ArgumentException($"'{molecule.Name}' is a built-in molecule: choose another name.");
+        lock (_moleculeLock)
+        {
+            _molecules = _molecules.Where(m => !string.Equals(m.Name, molecule.Name, StringComparison.OrdinalIgnoreCase)).Append(molecule).ToList();
+        }
+    }
+
+    public bool RemoveMolecule(string name)
+    {
+        if (IsBuiltIn(name)) return false;
+        lock (_moleculeLock)
+        {
+            var kept = _molecules.Where(m => !string.Equals(m.Name, name, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (kept.Count == _molecules.Count) return false;
+            _molecules = kept;
+            return true;
+        }
+    }
 
     private static PrimeScriptLibrary LoadEmbedded()
     {

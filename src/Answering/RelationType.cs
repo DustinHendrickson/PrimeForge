@@ -43,6 +43,10 @@ public sealed class RelationType
 
     public override string ToString() => Compose(Wrappers, Core);
 
+    /// <summary>The claim that denies this one: HAS ↔ NOT(HAS), CAN(MOVE) ↔ NOT(CAN(MOVE)), ALL(HAS) ↔ NOT(ALL(HAS)).</summary>
+    public static string Opposite(string type) =>
+        type.StartsWith("NOT(", StringComparison.Ordinal) && type.EndsWith(')') ? type[4..^1] : $"NOT({type})";
+
     public static string Compose(IEnumerable<string> wrappers, string core)
     {
         var list = wrappers.ToList();

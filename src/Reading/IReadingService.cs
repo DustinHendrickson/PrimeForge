@@ -19,7 +19,7 @@ public interface IReadingService
     DiscourseContext Conversation(string? conversationId, string speakerId, string? addresseeId = null);
 
     /// <summary>Writes one compiled sentence to the graph as assertions from the source (what ReadAsync does per sentence).</summary>
-    Task<SemanticResultReinforcement> WriteAsync(SentenceReading sentence, string sourceId, double reliability);
+    Task<SemanticResultReinforcement> WriteAsync(SentenceReading sentence, string sourceId, double reliability, DocumentRef? document = null);
 }
 
 public class ReadRequest

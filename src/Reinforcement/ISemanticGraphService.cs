@@ -14,7 +14,8 @@ public interface ISemanticGraphService
         ReinforcementSignal signal, EdgeSource? source = null);
 
     /// <summary>Writes every triple in the result, then reinforces pre-existing edges among co-mentioned concepts.</summary>
-    Task<SemanticResultReinforcement> ApplySemanticResultAsync(SemanticResult result, string sourceId, string rawText, double? reliability = null);
+    Task<SemanticResultReinforcement> ApplySemanticResultAsync(SemanticResult result, string sourceId, string rawText, double? reliability = null,
+        DocumentRef? document = null);
 }
 
 public class EdgeReinforcementResult

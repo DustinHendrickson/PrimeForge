@@ -58,6 +58,9 @@ public class ReinforcementConfig
     public double SystemReliability { get; set; } = 0.9;
     public double LlmReliability { get; set; } = 0.2;
 
+    /// <summary>A person checking memory on purpose (confirming, overruling, reteaching): the strongest voice there is.</summary>
+    public double ReviewerReliability { get; set; } = 0.95;
+
     /// <summary>
     /// Evidence leaning on an edge below this confidence (an LLM restating itself, at LlmReliability) decides an answer
     /// only when nothing stronger bears on the question. Otherwise it is returned as context, ruled "outweighed", so a
@@ -70,6 +73,7 @@ public class ReinforcementConfig
         "user" => UserReliability,
         "document" => DocumentReliability,
         "system" => SystemReliability,
+        "reviewer" => ReviewerReliability,
         "llm" or "assistant" => LlmReliability,
         _ => DefaultSourceReliability
     };

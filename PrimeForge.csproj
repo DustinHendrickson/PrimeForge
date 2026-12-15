@@ -19,6 +19,13 @@
     <Compile Include="src\Api\QueryController.cs" />
     <Compile Include="src\Api\SidecarController.cs" />
     <Compile Include="src\Api\ChatController.cs" />
+    <Compile Include="src\Api\LibraryController.cs" />
+    <Compile Include="src\Api\ReviewController.cs" />
+    <Compile Include="src\Api\ScriptsController.cs" />
+    <Compile Include="src\Library\Library.cs" />
+    <Compile Include="src\Library\LibraryService.cs" />
+    <Compile Include="src\Library\MoleculeWorkbench.cs" />
+    <Compile Include="src\Review\ReviewService.cs" />
     <Compile Include="src\Chat\ChatService.cs" />
     <Compile Include="src\Chat\ClaudeLlmClient.cs" />
     <Compile Include="src\Chat\Llm.cs" />

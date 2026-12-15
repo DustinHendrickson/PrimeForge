@@ -25,6 +25,9 @@ shows a chat at http://localhost:5288:
   a local [Ollama](https://ollama.com) model. Each prompt carries PrimeForge's grounding, and each reply is checked
   sentence by sentence before anything is remembered.
 
+The **Read**, **Review** and **Scripts** tabs teach it from vetted human writing; see
+[Teaching It by Reading](#teaching-it-by-reading).
+
 The build is not code-signed, so Windows may warn about an unknown publisher (*More info* → *Run anyway*). Memory
 lives in the process: closing the window forgets everything.
 
@@ -103,6 +106,35 @@ Run integration tests (set `PRIMEFORGE_NEO4J_URI`, and optionally `PRIMEFORGE_NE
 dotnet test tests/PrimeForge.Tests/PrimeForge.Tests.csproj --filter Category=Integration
 ```
 
+## Teaching It by Reading
+
+PrimeForge learns from plain human writing, and a person can check everything it learns. The full design is in
+[docs/learning.md](docs/learning.md): the source curriculum and licences, reinforcement, the reading gate, review,
+and the plan for many instances reaching consensus.
+
+- **Read**: fetch a page from a vetted source, or paste text. The catalog has:
+  - Simple English Wikipedia and Wikijunior (CC BY-SA, credited per page);
+  - USGS Water Science School, NASA Space Place and MedlinePlus health topics (US public domain);
+  - GenericsKB, a weak machine-mined source.
+
+  A **reading gate** keeps only sentences the reader understands: short ones, without subordinate clauses or unclear
+  pronouns. In strict mode that is about one sentence in six from encyclopedia prose. Each skipped sentence is kept
+  with its reason, and the gaps report says which verbs to teach next. Every stored fact records its document, URL,
+  sentence and Prime Script.
+- **Reinforcement**: reading a fact again makes it easier to recall (strength). Only a new *independent* source makes
+  it more believed (confidence, a noisy-OR over witnesses). Simple Wikipedia and Wikijunior are one origin, so their
+  agreement counts once.
+- **Review**: on any fact, a named reviewer can do one of these:
+  - **Confirm** it (adds a strong witness);
+  - **Overrule** it (it stays on record but never decides answers; the opposite is stored);
+  - mark it **Misread** (the reader's evidence is withdrawn);
+  - **Undo** their verdict.
+
+  Disputed sentences queue for review. Reviewers can also **teach** sentences directly and re-weigh a whole source.
+- **Scripts**: try a sentence without storing it, or write a prime molecule for a new verb (LICK = TOUCH +
+  INSTRUMENT tongue) with example sentences. It is saved only if every example passes, to `molecules.json` in the
+  data directory.
+
 ## Working with Prime Scripts
 
 All 65 NSM primes are implemented as data in [`src/PrimeScript/PrimeScripts.json`](src/PrimeScript/PrimeScripts.json)
@@ -135,6 +167,14 @@ example sentences with the Prime Story Storage lines they must (`expect`) and mu
 - `POST /api/query/check` — check statements against what has been read, writing nothing (see below).
 - `POST /api/query/context` — grounding context for an LLM prompt: activated concepts and facts with confidence, strength and sources.
 - `GET /api/query/about/{name}`, `associations/{name}`, `suspect`, `activate`, `POST /api/query/feedback`.
+- Library: `GET /api/library/sources`, `POST /api/library/sources`, `POST /api/library/sources/{id}/reliability`,
+  `POST /api/library/fetch` (`{ "sourceId", "title", "strictness" }`), `POST /api/library/read` (pasted text),
+  `GET /api/library/documents`, `documents/{id}`, `gaps`.
+- Review: `GET /api/review/queue`, `POST /api/review/queue/{id}/dismiss`,
+  `POST /api/review/{confirm|overrule|retract|misread}` (`{ "edgeId", "reviewer", "note" }`),
+  `POST /api/review/teach` (`{ "text", "reviewer" }`), `GET /api/review/misreads`.
+- Scripts: `GET /api/scripts`, `POST /api/scripts/try` (`{ "sentence", "strictness", "topic" }`),
+  `POST /api/scripts/molecules`, `DELETE /api/scripts/molecules/{name}`.
 
 ## Asking Questions
 

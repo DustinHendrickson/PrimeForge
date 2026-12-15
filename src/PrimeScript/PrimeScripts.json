@@ -645,6 +645,20 @@
       "examples": [ { "sentence": "The wheel is part of the car.", "expect": [ "PART: {wheel, car}" ], "reject": [ "IS: {wheel, part}" ] } ]
     },
     {
+      "scriptId": "made_of", "primeType": "PART", "category": "Relational substantives",
+      "description": "X is made of (made up of, made from, made out of) Y: Y is what X consists of, so Y is PART of X. Found as a reading gap in Wikijunior's \"The Earth's surface is made of rock.\"",
+      "conditions": [ { "test": "verb_lemma", "lemmas": [ "make" ] }, { "test": "preposition", "role": "verb", "lemmas": [ "of", "from", "out of" ] } ],
+      "actions": [
+        { "createRelation": "MADE_OF", "from": "object", "to": "matched_pobj", "provenance": true },
+        { "createRelation": "PART", "from": "matched_pobj", "to": "object", "provenance": true }
+      ],
+      "examples": [
+        { "sentence": "The surface is made of rock.", "expect": [ "MADE_OF: {surface, rock}", "PART: {rock, surface}" ] },
+        { "sentence": "Water is made up of hydrogen and oxygen.", "expect": [ "MADE_OF: {water, hydrogen}", "MADE_OF: {water, oxygen}", "PART: {oxygen, water}" ] },
+        { "sentence": "Dustin made a table from wood.", "expect": [ "MADE_OF: {table, wood}" ], "reject": [ "MADE_OF: {Dustin, wood}" ] }
+      ]
+    },
+    {
       "scriptId": "part_have_body", "primeType": "PART", "category": "Relational substantives",
       "description": "X has <body part>: the body part is PART of X.",
       "conditions": [ { "test": "verb_has" }, { "test": "noun_class", "role": "object", "value": "body_part" } ],

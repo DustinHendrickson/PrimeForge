@@ -34,6 +34,14 @@ builder.Services.AddSingleton<ILlmClient, ClaudeLlmClient>();
 builder.Services.AddSingleton<ILlmClient, OllamaLlmClient>();
 builder.Services.AddSingleton<ChatService>();
 
+// Learning by reading, and a person keeping it honest
+builder.Services.AddSingleton<SourceCatalog>();
+builder.Services.AddSingleton<ReviewQueue>();
+builder.Services.AddSingleton<LibraryService>();
+builder.Services.AddSingleton<ReviewService>();
+builder.Services.AddSingleton<MediaWikiClient>();
+builder.Services.AddSingleton<MoleculeWorkbench>();
+
 // Hebbian reinforcement
 builder.Services.AddSingleton<ReinforcementConfig>();
 builder.Services.AddSingleton<IClock, SystemClock>();

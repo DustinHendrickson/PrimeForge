@@ -8,7 +8,8 @@ public class TestGraph
 {
     public static readonly DateTime Start = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
-    public TestGraph(ReinforcementConfig? config = null)
+    /// <param name="scripts">A repository of its own, for tests that add or remove molecules (the default is shared).</param>
+    public TestGraph(ReinforcementConfig? config = null, PrimeScriptRepository? scripts = null)
     {
         Config = config ?? new ReinforcementConfig();
         Clock = new ManualClock(Start);
@@ -16,7 +17,7 @@ public class TestGraph
         Repository = new InMemorySemanticEdgeRepository(Engine);
         Service = new SemanticGraphService(Repository, Engine, Clock, Config);
         Activation = new SpreadingActivationEngine(Repository, Engine, Config);
-        Scripts = Shared.Scripts;
+        Scripts = scripts ?? Shared.Scripts;
         Compiler = new SemanticCompiler(new ScriptEngine(Clock, Scripts), Scripts);
         Discourses = new DiscourseStore();
         Reading = new ReadingService(new Normalizer(), new SyntaxParser(new Tokenizer()), new RgTreeBuilder(), Compiler, Service,

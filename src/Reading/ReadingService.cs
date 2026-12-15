@@ -81,6 +81,6 @@ public class ReadingService : IReadingService
         return discourse;
     }
 
-    public Task<SemanticResultReinforcement> WriteAsync(SentenceReading sentence, string sourceId, double reliability) =>
-        _graph.ApplySemanticResultAsync(sentence.Result, sourceId, sentence.Text, reliability);
+    public Task<SemanticResultReinforcement> WriteAsync(SentenceReading sentence, string sourceId, double reliability, DocumentRef? document = null) =>
+        _graph.ApplySemanticResultAsync(sentence.Result, sourceId, sentence.Text, reliability, document);
 }

@@ -528,8 +528,9 @@ public class QuestionAnswerer : IQuestionAnswerer
             _decidingReliability = decidingReliability;
         }
 
-        /// <summary>Leans on at least one edge below the deciding reliability: an LLM restating itself, a rumor.</summary>
-        private bool Weak(Claim claim) => claim.Edges.Any(e => e.Confidence < _decidingReliability);
+        /// <summary>Leans on an edge below the deciding reliability (an LLM restating itself, a rumor) or one a reviewer overruled.</summary>
+        private bool Weak(Claim claim) => claim.Edges.Any(e => e.Confidence < _decidingReliability
+            || e.Metadata.GetValueOrDefault(ReviewService.ReviewKey) == ReviewService.Overruled);
 
         /// <summary>
         /// The most specific level decides, among the stronger claims first. Weak claims decide only when no stronger
@@ -639,6 +640,12 @@ public class QuestionAnswerer : IQuestionAnswerer
         {
             var kinds = goals.SelectMany(g => g.Terms).Where(t => t.Type != null).DistinctBy(t => t.Id)
                 .ToDictionary(t => t.Id, t => t.Type!, StringComparer.Ordinal);
+            // "Penguins live in some place" is not denied by "penguins cannot be in the air": one place that is not it
+            // leaves the claim open. Only a denial of the stand-in itself ("not anywhere") answers no.
+            var existential = goals.SelectMany(g => g.Terms).Where(t => t.IsVar && t.Wh == null && Placeholders.Contains(t.Id))
+                .Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
+            if (existential.Count > 0)
+                solutions = solutions.Where(s => !(s.Verdict == Verdicts.No && s.Bindings.Any(b => existential.Contains(b.Key) && b.Value != b.Key))).ToList();
             return solutions
                 .OrderBy(s => Rank(s.Verdict))
                 .ThenByDescending(s => s.Confidence)

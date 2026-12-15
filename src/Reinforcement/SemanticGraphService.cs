@@ -53,7 +53,7 @@ public class SemanticGraphService : ISemanticGraphService
     }
 
     public async Task<SemanticResultReinforcement> ApplySemanticResultAsync(SemanticResult result, string sourceId, string rawText,
-        double? reliability = null)
+        double? reliability = null, DocumentRef? document = null)
     {
         var outcome = new SemanticResultReinforcement();
         var assertedIds = new HashSet<string>(StringComparer.Ordinal);
@@ -75,7 +75,7 @@ public class SemanticGraphService : ISemanticGraphService
                 RawText = rawText,
                 Timestamp = _clock.UtcNow,
                 Reliability = lexical ? _config.SystemReliability : reliability,
-                Provenance = triple.Provenance
+                Provenance = triple.Provenance.WithDocument(document)
             };
             outcome.Asserted.Add(await AssertEdgeAsync(from, to, triple.Type, source, triple.Metadata));
         }

@@ -82,6 +82,13 @@ public class MemoryFact
     /// <summary>Lexicon knowledge or an association with no source.</summary>
     public bool Background { get; set; }
 
+    /// <summary>Distinct sources behind it: what confidence counts (repeats from one source count once).</summary>
+    public int Witnesses { get; set; }
+
+    /// <summary>A reviewer's verdict: confirmed, overruled or misread (null when nobody has reviewed it).</summary>
+    public string? Review { get; set; }
+    public string? ReviewedBy { get; set; }
+
     public List<MemorySource> Sources { get; set; } = new();
 }
 
@@ -90,6 +97,13 @@ public class MemorySource
     public string Id { get; set; } = string.Empty;
     public string Text { get; set; } = string.Empty;
     public double Reliability { get; set; }
+
+    /// <summary>The document it was read from, for a library reading.</summary>
+    public string? Document { get; set; }
+    public string? Url { get; set; }
+
+    /// <summary>The Prime Script that read it.</summary>
+    public string? Script { get; set; }
 }
 
 public class LlmSettingsView
@@ -200,9 +214,11 @@ public class ChatService
     }
 
     /// <summary>Everything in memory, most recently used first, as lines a person can read.</summary>
-    public async Task<MemoryView> MemoryAsync(bool includeBackground, int limit)
+    /// <param name="query">Words every shown fact must contain (in its endpoints or relation), searched across all of memory.</param>
+    public async Task<MemoryView> MemoryAsync(bool includeBackground, int limit, string? query = null)
     {
         limit = Math.Clamp(limit, 1, 2000);
+        var terms = (query ?? string.Empty).ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
         var view = new MemoryView { CanReset = _repository is InMemorySemanticEdgeRepository };
         var names = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var fact in await _repository.GetRecentFactsAsync(10000))
@@ -212,6 +228,7 @@ public class ChatService
             if (edge.FromNodeId.StartsWith("story:", StringComparison.Ordinal)) continue;
             var (from, to) = (await NameAsync(edge.FromNodeId, names), await NameAsync(edge.ToNodeId, names));
             if (edge.Type == "IS" && from == to) continue;
+            if (terms.Length > 0 && !terms.All($"{from} {edge.Type} {to}".ToLowerInvariant().Contains)) continue;
 
             var background = edge.Sources.Count == 0 || edge.Sources.All(s => s.SourceId == "lexicon");
             if ((background && !includeBackground) || view.Facts.Count >= limit)
@@ -219,29 +236,38 @@ public class ChatService
                 view.Hidden++;
                 continue;
             }
-            view.Facts.Add(new MemoryFact
-            {
-                Line = $"{edge.Type}: {{{from}, {to}}}",
-                EdgeId = edge.Id,
-                Type = edge.Type,
-                From = from,
-                To = to,
-                Scope = edge.Scope.ToString(),
-                Confidence = edge.Confidence,
-                Strength = fact.RetrievalProbability,
-                ReinforcementCount = edge.ReinforcementCount,
-                LastUsed = edge.LastAccessedAt,
-                Background = background,
-                Sources = edge.Sources.Select(s => new MemorySource
-                {
-                    Id = s.SourceId,
-                    Text = s.RawText,
-                    Reliability = s.Reliability ?? _config.DefaultSourceReliability
-                }).ToList()
-            });
+            view.Facts.Add(ToMemoryFact(edge, from, to, fact.RetrievalProbability, _config.DefaultSourceReliability));
         }
         return view;
     }
+
+    /// <summary>One fact as the memory panel shows it.</summary>
+    public static MemoryFact ToMemoryFact(SemanticEdge edge, string from, string to, double strength, double defaultReliability = 0.6) => new()
+    {
+        Line = $"{edge.Type}: {{{from}, {to}}}",
+        EdgeId = edge.Id,
+        Type = edge.Type,
+        From = from,
+        To = to,
+        Scope = edge.Scope.ToString(),
+        Confidence = edge.Confidence,
+        Strength = strength,
+        ReinforcementCount = edge.ReinforcementCount,
+        LastUsed = edge.LastAccessedAt,
+        Background = edge.Sources.Count == 0 || edge.Sources.All(s => s.SourceId == SemanticGraphService.LexiconSourceId),
+        Witnesses = edge.Sources.Select(s => s.SourceId).Distinct(StringComparer.Ordinal).Count(),
+        Review = edge.Metadata.GetValueOrDefault(ReviewService.ReviewKey),
+        ReviewedBy = edge.Metadata.GetValueOrDefault("reviewedBy"),
+        Sources = edge.Sources.Select(s => new MemorySource
+        {
+            Id = s.SourceId,
+            Text = s.RawText,
+            Reliability = s.Reliability ?? defaultReliability,
+            Document = s.Provenance?.DocumentTitle,
+            Url = s.Provenance?.DocumentUrl,
+            Script = s.Provenance?.ScriptId is { Length: > 0 } script ? script : null
+        }).ToList()
+    };
 
     /// <summary>Forgets every fact and conversation. Only the in-memory graph can be reset.</summary>
     public bool Reset()
