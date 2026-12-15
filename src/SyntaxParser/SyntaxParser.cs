@@ -87,6 +87,22 @@ public class SyntaxParser : ISyntaxParser
         whWord = null;
         var list = new List<TaggedToken>(tokens);
         TaggedToken? wh = null;
+
+        // A wh-phrase ("which dog", "what color", "how many cats", "how big") moves as a whole
+        var phraseEnd = PosTagger.WhPhraseEnd(list);
+        if (phraseEnd > 1)
+        {
+            var phrase = list.GetRange(0, phraseEnd);
+            whWord = phrase[0].Lower == "how" && phrase[1].Lower is "many" or "much" ? $"how {phrase[1].Lower}" : phrase[0].Lower;
+            var rest = list.Skip(phraseEnd).ToList();
+            if (!AsksForObject(phrase, rest)) return list; // "Which dog barked?", "Which animal is brown?": the phrase is the subject
+            var aux = rest[0];
+            rest.RemoveAt(0);
+            rest.Insert(FirstNounPhraseEnd(rest), aux);
+            rest.AddRange(phrase);
+            return rest;
+        }
+
         if (list.Count > 0 && list[0].Tag is "WP" or "WRB")
         {
             wh = list[0];
@@ -136,6 +152,23 @@ public class SyntaxParser : ISyntaxParser
             if (j + 1 < list.Count && list[j].Tag == "CC" && StartsNounPhrase(list[j + 1])) { j++; continue; }
             return j;
         }
+    }
+
+    /// <summary>
+    /// After an opening wh-phrase, an auxiliary + subject means the phrase is the object or complement:
+    /// "Which dog does Dustin have?", "What color is Rex?", "How big is Rex?". With be, a following indefinite or bare
+    /// noun phrase is the complement and the phrase the subject ("Which animals are dogs?"), unless the phrase names a
+    /// dimension or kind ("What color are crows?", "What kind of animal is Rex?").
+    /// </summary>
+    private static bool AsksForObject(List<TaggedToken> phrase, List<TaggedToken> rest)
+    {
+        if (rest.Count < 2 || !IsAuxiliary(rest[0]) || !StartsNounPhraseAt(rest, 1)) return false;
+        if (rest[0].Lemma == "have" && !rest.Skip(1).Any(t => t.Tag == "VBN")) return false; // "Which dog has a bone?"
+        if (rest[0].Lemma != "be" || phrase[0].Lower == "how") return true;
+        var head = phrase.LastOrDefault(t => t.IsNoun);
+        if (head != null && (Lexicon.DimensionNouns.ContainsKey(head.Lemma) || phrase.Any(t => Lexicon.InNounClass(t.Lemma, "kind")))) return true;
+        var next = rest[1];
+        return !(next.Lower is "a" or "an" || next.Tag is "NN" or "NNS" || next.IsAdjective);
     }
 
     private static bool IsAuxiliary(TaggedToken t) => t.Tag == "MD" || t.IsVerb && t.Lemma is "be" or "have" or "do";
@@ -363,6 +396,9 @@ public class SyntaxParser : ISyntaxParser
 
         /// <summary>"one of the cats": a part of the group named by the of-phrase.</summary>
         public bool Partitive;
+
+        /// <summary>"what kind of animal": the question asks for a kind of the of-phrase's noun.</summary>
+        public bool KindOf;
     }
 
     private class VerbGroup
@@ -552,14 +588,15 @@ public class SyntaxParser : ISyntaxParser
                 continue;
             }
 
-            if (t.Tag is "RB" or "RBR" or "WRB" && !(Lexicon.Intensifiers.Contains(t.Lower) && i + 1 < toks.Count && toks[i + 1].IsAdjective))
+            var degree = (Lexicon.Intensifiers.Contains(t.Lower) || IsHowDegree(toks, i)) && i + 1 < toks.Count && toks[i + 1].IsAdjective;
+            if (t.Tag is "RB" or "RBR" or "WRB" && !degree)
             {
                 chunks.Add(new Chunk { Kind = "ADV", Node = AdverbNode(t) });
                 i++;
                 continue;
             }
 
-            if ((t.IsAdjective || Lexicon.Intensifiers.Contains(t.Lower) && i + 1 < toks.Count && toks[i + 1].IsAdjective) && !AdjectivesPrecedeNoun(toks, i))
+            if ((t.IsAdjective || degree) && !AdjectivesPrecedeNoun(toks, i))
             {
                 chunks.Add(new Chunk { Kind = "ADJP", Node = ParseAdjectivePhrase(toks, ref i) });
                 continue;
@@ -573,6 +610,10 @@ public class SyntaxParser : ISyntaxParser
         }
         return chunks;
     }
+
+    /// <summary>"how" right before an adjective ("Rex is how big"): a degree question.</summary>
+    private static bool IsHowDegree(List<TaggedToken> toks, int i) =>
+        toks[i].Tag == "WRB" && toks[i].Lower == "how" && i + 1 < toks.Count && toks[i + 1].IsAdjective;
 
     private static bool AdjectivesPrecedeNoun(List<TaggedToken> toks, int i)
     {
@@ -729,8 +770,18 @@ public class SyntaxParser : ISyntaxParser
             np.OfPhrases.Add((toks[save], obj));
         }
 
+        // "What kind of animal is Rex?" asks for an animal kind: the of-phrase's noun is the head
+        if (np.Determiners.Any(d => d.Features.ContainsKey("wh")) && Lexicon.InNounClass(np.Head.Lemma, "kind") && np.OfPhrases.Count == 1)
+        {
+            var asked = np.OfPhrases[0].Object;
+            np = new NounPhrase
+            {
+                Head = asked.Head, HeadTokens = asked.HeadTokens, Compounds = asked.Compounds, Adjectives = asked.Adjectives,
+                Determiners = np.Determiners, KindOf = true
+            };
+        }
         // Partitive: "one of the cats", "some of the dogs" → a cat / some dogs, out of the group
-        if (np.Head.Tag is "CD" or "DT" && np.HeadTokens.Count == 1 && np.OfPhrases.Count == 1 && np.Adjectives.Count == 0)
+        else if (np.Head.Tag is "CD" or "DT" && np.HeadTokens.Count == 1 && np.OfPhrases.Count == 1 && np.Adjectives.Count == 0)
         {
             var group = np.OfPhrases[0].Object;
             np = new NounPhrase
@@ -765,7 +816,7 @@ public class SyntaxParser : ISyntaxParser
     private SyntaxTreeNode ParseAdjectivePhrase(List<TaggedToken> toks, ref int i)
     {
         var intensifiers = new List<TaggedToken>();
-        while (i < toks.Count && Lexicon.Intensifiers.Contains(toks[i].Lower) && !toks[i].IsAdjective) intensifiers.Add(toks[i++]);
+        while (i < toks.Count && (Lexicon.Intensifiers.Contains(toks[i].Lower) || IsHowDegree(toks, i)) && !toks[i].IsAdjective) intensifiers.Add(toks[i++]);
         var adjective = toks[Math.Min(i, toks.Count - 1)];
         i++;
         var node = AdjectiveNode(adjective, intensifiers, "acomp");
@@ -909,9 +960,19 @@ public class SyntaxParser : ISyntaxParser
             node.Features["quantifier"] = pronominal.Quantifier;
         if (head.Tag == "CD") node.Features["quantifier"] = NumberPrime(head.Lower);
 
+        // "which dog", "how many cats", "what kind of animal": the noun is the question's unknown. "many" here asks for
+        // a number; it does not say there are many.
+        var whDeterminer = np.Determiners.FirstOrDefault(d => d.Features.ContainsKey("wh"));
+        if (whDeterminer != null)
+        {
+            var whWords = np.Determiners.SkipWhile(d => d != whDeterminer).Take(whDeterminer.Lower == "how" ? 2 : 1).Select(d => d.Lower);
+            node.Features["wh"] = string.Join(' ', whWords) + (np.KindOf ? " kind" : "");
+        }
+
         foreach (var det in np.Determiners)
         {
             var detNode = Leaf(det, "det");
+            if (whDeterminer != null) { node.Children.Add(detNode); continue; }
             if (Lexicon.Determiners.TryGetValue(det.Lower, out var info))
             {
                 if (info.Definite) detNode.Features["definite"] = "true";
@@ -983,6 +1044,12 @@ public class SyntaxParser : ISyntaxParser
         if (adjective.Tag == "JJS") node.Features["degree"] = "superlative";
         foreach (var intensifier in intensifiers)
         {
+            // "How big is Rex?" asks for the degree: the adjective is the question's unknown, not intensified
+            if (intensifier.Tag == "WRB")
+            {
+                node.Features["wh"] = intensifier.Lower;
+                continue;
+            }
             var mod = Leaf(intensifier, "advmod");
             mod.Features["intensifier"] = "true";
             if (intensifier.Lower is "more" or "most") node.Features["degree"] = intensifier.Lower == "more" ? "comparative" : "superlative";

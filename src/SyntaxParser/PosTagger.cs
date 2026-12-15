@@ -52,7 +52,7 @@ public class PosTagger
             var next = i + 1 < tokens.Count ? tokens[i + 1] : null;
             TagOne(tokens, t, prev, next, i, question, clauseHasVerb, invertedAux != null && prev != invertedAux ? invertedAux : null);
 
-            if (question && invertedAux == null && (i == 0 || i == 1 && tokens[0].Tag is "WP" or "WRB")
+            if (question && invertedAux == null && (i == 0 || i == 1 && tokens[0].Tag is "WP" or "WRB" || i == WhPhraseEnd(tokens))
                 && (t.Tag == "MD" || t.IsVerb && t.Lemma is "do" or "be" or "have"))
                 invertedAux = t;
             else if (invertedAux != null && t != invertedAux && (t.IsVerb || t.Tag is "SC" or "WDT" or "PUNCT")) invertedAux = null;
@@ -127,7 +127,15 @@ public class PosTagger
 
         if (Lexicon.WhWords.Contains(l))
         {
-            if (question && (i == 0 || prev?.Tag == "IN"))
+            // "Which dog…", "What color…", "How many cats…": a wh-word before a noun is its determiner, and the noun is
+            // what the question asks for
+            if (question && i == 0 && (l is "what" or "which" && WhDeterminerFollows(tokens, i + 1)
+                                       || l == "how" && next?.Lower is "many" or "much" && WhDeterminerFollows(tokens, i + 2)))
+            {
+                Set(t, "DT", "wh-determiner");
+                t.Features["wh"] = l;
+            }
+            else if (question && (i == 0 || prev?.Tag == "IN"))
                 Set(t, l is "where" or "when" or "why" or "how" ? "WRB" : "WP", "wh-question");
             else if (l == "when")
                 Set(t, "SC", "when-clause");
@@ -304,6 +312,50 @@ public class PosTagger
             return;
         }
         SetNoun(t, "default-noun");
+    }
+
+    /// <summary>
+    /// A common noun (or adjective + noun) starts at <paramref name="start"/>: "which dog", "what big dogs". A word that is
+    /// also a base verb counts when an auxiliary follows it ("What sound does a dog make?").
+    /// </summary>
+    private static bool WhDeterminerFollows(List<TaggedToken> tokens, int start)
+    {
+        if (start >= tokens.Count) return false;
+        var word = tokens[start];
+        var l = word.Lower;
+        if (char.IsUpper(word.Text[0]) || Lexicon.WhWords.Contains(l) || Lexicon.Pronouns.ContainsKey(l) || Lexicon.Determiners.ContainsKey(l)
+            || Lexicon.Numbers.ContainsKey(l))
+            return false;
+        if (LooksNounPhraseStart(word)) return true;
+        var after = start + 1 < tokens.Count ? tokens[start + 1].Lower : string.Empty;
+        return Lexicon.VerbForm(l)?.Tag == "VBP"
+               && (Lexicon.BeForms.ContainsKey(after) || Lexicon.DoForms.ContainsKey(after) || Lexicon.HaveForms.ContainsKey(after) || Lexicon.Modals.ContainsKey(after));
+    }
+
+    /// <summary>
+    /// End (exclusive) of a question's opening wh-phrase, as far as it has been tagged: "What color", "Which big dog",
+    /// "How many cats", "What kind of animal", "How big". -1 when the question does not open with one.
+    /// </summary>
+    public static int WhPhraseEnd(List<TaggedToken> tokens)
+    {
+        if (tokens.Count < 2) return -1;
+        var j = 1;
+        // "How big is Rex?": how + adjective asks for a degree
+        if (tokens[0].Tag == "WRB" && tokens[0].Lower == "how") return tokens[1].IsAdjective ? 2 : -1;
+        if (!tokens[0].Features.ContainsKey("wh") || tokens[0].Tag != "DT") return -1;
+
+        int Noun(int k)
+        {
+            while (k < tokens.Count && (tokens[k].Tag == "DT" && tokens[k].Lower is "many" or "much" || tokens[k].IsAdjective)) k++;
+            var head = k;
+            while (k < tokens.Count && tokens[k].Tag is "NN" or "NNS") k++;
+            return k == head ? -1 : k;
+        }
+        j = Noun(j);
+        if (j < 0) return -1;
+        // "What kind of animal…"
+        if (j + 1 < tokens.Count && tokens[j].Lower == "of" && Lexicon.InNounClass(tokens[j - 1].Lemma, "kind") && Noun(j + 1) is > 0 and var end) j = end;
+        return j;
     }
 
     /// <summary>An inverted do / modal ("Does Dustin like…", "Can dogs swim") wants a bare verb once its subject has been read.</summary>

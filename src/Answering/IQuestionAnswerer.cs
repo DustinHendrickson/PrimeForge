@@ -60,7 +60,7 @@ public class Answer
     public string Question { get; set; } = string.Empty;
     public string SentenceId { get; set; } = string.Empty;
 
-    /// <summary>who / what / where / when / why..., or null for a yes/no question.</summary>
+    /// <summary>who / what / which / where / when / why / how / how many..., or null for a yes/no question.</summary>
     public string? WhWord { get; set; }
 
     /// <summary>yes / no / maybe / partly / conflicting / unknown for yes/no questions; answered / unknown for wh-questions.</summary>
@@ -74,6 +74,9 @@ public class Answer
 
     /// <summary>What the question asks of the graph, as Prime Story Storage patterns (?x marks an unknown).</summary>
     public List<string> Goals { get; set; } = new();
+
+    /// <summary>For "how many": the total, when every item's number is known (0 when the graph denies any).</summary>
+    public int? Count { get; set; }
 
     /// <summary>Answers to a wh-question, best first.</summary>
     public List<AnswerItem> Items { get; set; } = new();
@@ -100,6 +103,9 @@ public class AnswerItem
 
     /// <summary>True when the answer was inferred (inherited from a kind, or a containing place) rather than read directly.</summary>
     public bool Inferred { get; set; }
+
+    /// <summary>For "how many": how many this item is (two, four, many), from its QUANTITY edge; one for an individual without one.</summary>
+    public string? Quantity { get; set; }
 
     public List<AnswerEvidence> Evidence { get; set; } = new();
 }

@@ -89,6 +89,10 @@ public class ReferentResolver
         if (noun.PrimeConcept != null)
             return Typical(noun.PrimeConcept, "prime-concept");
 
+        // "which dog", "what color", "how many cats": the individual (or kind, or value) the question asks for
+        if (noun.WhWord != null)
+            return NewReferent(noun.Lemma, $"wh:{noun.WhWord}");
+
         if (noun.IsProperNoun)
             return new ResolvedNode { Id = SemanticNode.BuildId(noun.Lemma), Name = noun.Lemma, Lemma = noun.Lemma, Scope = EdgeScope.Instance, Resolution = "proper-noun" };
 

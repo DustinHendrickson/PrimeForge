@@ -267,6 +267,31 @@ public static class Lexicon
         ["near"] = ("near", null), ["close"] = ("near", null), ["far"] = ("far", null)
     };
 
+    /// <summary>
+    /// Dimensions that descriptive adjectives give a value of: brown is a color, huge a size. Lexical Prime Scripts write
+    /// KIND: {brown, color}, so "What color is Rex?" and "How big is Rex?" can be answered from the graph. A word may
+    /// belong to more than one (short: height and length); the first listed is the one "how short" asks about.
+    /// </summary>
+    public static readonly Dictionary<string, HashSet<string>> AdjectiveClasses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["color"] = Set("red", "brown", "black", "white", "blue", "green", "yellow", "orange", "purple", "pink", "gray",
+            "grey", "golden"),
+        ["size"] = Set("big", "small", "large", "little", "huge", "tiny", "giant", "enormous"),
+        ["age"] = Set("old", "young", "new"),
+        ["height"] = Set("tall", "short", "high", "low"),
+        ["length"] = Set("long", "short"),
+        ["weight"] = Set("heavy", "light"),
+        ["speed"] = Set("fast", "slow", "quick"),
+        ["temperature"] = Set("hot", "cold", "warm", "cool")
+    };
+
+    /// <summary>Nouns that name a dimension ("What color is…", "What size is…") → the dimension.</summary>
+    public static readonly Dictionary<string, string> DimensionNouns = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["color"] = "color", ["colour"] = "color", ["size"] = "size", ["age"] = "age", ["height"] = "height",
+        ["length"] = "length", ["weight"] = "weight", ["speed"] = "speed", ["temperature"] = "temperature"
+    };
+
     /// <summary>Irregular comparatives → base adjective.</summary>
     public static readonly Dictionary<string, string> IrregularComparatives = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -537,6 +562,13 @@ public static class Lexicon
 
     public static bool InNounClass(string lemma, string nounClass) =>
         NounClasses.TryGetValue(nounClass, out var members) && members.Contains(lemma);
+
+    /// <summary>Every dimension an adjective gives a value of (brown → color; short → height, length).</summary>
+    public static IEnumerable<string> AdjectiveDimensions(string adjective) =>
+        AdjectiveClasses.Where(c => c.Value.Contains(adjective)).Select(c => c.Key);
+
+    /// <summary>The dimension "how &lt;adjective&gt;" asks about: how big → size, how old → age.</summary>
+    public static string? DimensionOf(string adjective) => AdjectiveDimensions(adjective).FirstOrDefault();
 
     private static IEnumerable<string> StemCandidates(string stem)
     {

@@ -162,18 +162,34 @@ public class QuestionAnswerer : IQuestionAnswerer
     /// <summary>A known node, or an unknown (optionally of a kind: the question's "a dog").</summary>
     private sealed class Term
     {
-        public Term(string id, bool isVar, string? type, string label)
+        public Term(string id, bool isVar, string? type, string label, string? wh = null)
         {
             Id = id;
             IsVar = isVar;
             Type = type;
             Label = label;
+            Wh = wh;
         }
 
         public string Id { get; }
         public bool IsVar { get; }
         public string? Type { get; }
         public string Label { get; }
+
+        /// <summary>The wh-phrase that asks for this unknown: which, what, how many, how much, what kind, or how (a degree).</summary>
+        public string? Wh { get; }
+
+        /// <summary>What the question asks for: a wh-word's stand-in (who, what, where) or a wh-phrase's noun (which dog).</summary>
+        public bool Asked => IsVar && (Wh != null || Placeholders.Contains(Id));
+
+        /// <summary>The unknown is a dimension's value (what color, how big) rather than a thing.</summary>
+        public bool IsDimension => Type != null && Lexicon.AdjectiveClasses.ContainsKey(Type);
+
+        /// <summary>"What kind of dog": a kind below the named one, not an individual.</summary>
+        public bool KindOf => Wh?.EndsWith(" kind", StringComparison.Ordinal) == true;
+
+        /// <summary>"How many cats": the answer is a number.</summary>
+        public bool Counted => Wh is "how many" or "how much";
 
         public override string ToString() => IsVar ? $"?{Label}" : Label;
     }
@@ -182,6 +198,7 @@ public class QuestionAnswerer : IQuestionAnswerer
     {
         public List<string> Operators { get; init; } = new();
         public abstract IEnumerable<Term> Terms { get; }
+        public abstract override string ToString();
     }
 
     private sealed class RelationGoal : Goal
@@ -219,12 +236,20 @@ public class QuestionAnswerer : IQuestionAnswerer
         var triples = result.Triples;
         var introduced = triples.Where(t => t.Provenance.ScriptId == "referent")
             .GroupBy(t => t.ResolvedSubjectId, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.First().ResolvedObjectId, StringComparer.Ordinal);
+            .ToDictionary(g => g.Key, g => (Kind: g.First().ResolvedObjectId, Resolution: g.First().Metadata.GetValueOrDefault("resolution") ?? string.Empty),
+                StringComparer.Ordinal);
 
-        Term TermFor(string id, string name) =>
-            introduced.TryGetValue(id, out var kind) ? new Term(id, true, kind, kind)
-            : Placeholders.Contains(id) ? new Term(id, true, null, id)
-            : new Term(id, false, null, name);
+        Term TermFor(string id, string name)
+        {
+            if (introduced.TryGetValue(id, out var referent))
+            {
+                // "which dog" asks for a dog; "what colour" for a value of the color dimension
+                var wh = referent.Resolution.StartsWith("wh:", StringComparison.Ordinal) ? referent.Resolution[3..] : null;
+                var kind = wh != null && Lexicon.DimensionNouns.TryGetValue(referent.Kind, out var dimension) ? dimension : referent.Kind;
+                return new Term(id, true, kind, kind, wh);
+            }
+            return Placeholders.Contains(id) ? new Term(id, true, null, id) : new Term(id, false, null, name);
+        }
 
         var goals = new List<Goal>();
         var storyIds = new List<string>();
@@ -241,13 +266,16 @@ public class QuestionAnswerer : IQuestionAnswerer
                 if (!storyIds.Contains(t.ResolvedObjectId)) storyIds.Add(t.ResolvedObjectId);
                 continue;
             }
-            goals.Add(new RelationGoal
-            {
-                Core = type.Core,
-                Operators = type.Wrappers.Where(w => w != "QUESTION").ToList(),
-                From = TermFor(t.ResolvedSubjectId, t.Subject),
-                To = TermFor(t.ResolvedObjectId, t.Object)
-            });
+            var from = TermFor(t.ResolvedSubjectId, t.Subject);
+            var to = TermFor(t.ResolvedObjectId, t.Object);
+            var core = type.Core;
+            // "What color is Rex?" is not asking what Rex is: it asks for his descriptor that is a color
+            if (Hierarchy.Contains(core) && to.Asked && to.IsDimension) core = "DESCRIPTOR";
+            // "How big is Rex?": big only names the dimension (size); the value is the unknown. One unknown per subject
+            // and dimension, so "how huge" (huge, and VERY big) asks once.
+            if (core == "DESCRIPTOR" && t.Metadata.GetValueOrDefault("wh") == "how" && Lexicon.DimensionOf(t.Object) is { } asked)
+                to = new Term($"how:{from.Id}:{asked}", true, asked, asked, "how");
+            goals.Add(new RelationGoal { Core = core, Operators = type.Wrappers.Where(w => w != "QUESTION").ToList(), From = from, To = to });
         }
 
         foreach (var storyId in storyIds)
@@ -312,7 +340,7 @@ public class QuestionAnswerer : IQuestionAnswerer
         var groups = new List<(HashSet<string> Assertions, double Confidence)>();
         foreach (var edge in edges.DistinctBy(e => e.Id))
         {
-            var assertions = edge.Sources.Select(s => $"{s.SourceId}|{s.Provenance?.SentenceId ?? s.RawText}").ToHashSet(StringComparer.Ordinal);
+            var assertions = AssertionKeys(edge).ToHashSet(StringComparer.Ordinal);
             var merged = (Assertions: assertions, edge.Confidence);
             foreach (var group in groups.Where(g => g.Assertions.Overlaps(assertions)).ToList())
             {
@@ -324,6 +352,10 @@ public class QuestionAnswerer : IQuestionAnswerer
         }
         return groups.Aggregate(1.0, (c, g) => c * g.Confidence);
     }
+
+    /// <summary>Where an edge was asserted: one key per source and sentence.</summary>
+    private static IEnumerable<string> AssertionKeys(SemanticEdge edge) =>
+        edge.Sources.Select(s => $"{s.SourceId}|{s.Provenance?.SentenceId ?? s.RawText}");
 
     private sealed class Outcome
     {
@@ -495,10 +527,11 @@ public class QuestionAnswerer : IQuestionAnswerer
                 .OrderBy(s => Rank(s.Verdict))
                 .ThenByDescending(s => s.Confidence)
                 .ToList();
-            var unknowns = goals.SelectMany(g => g.Terms).Where(t => t.IsVar && Placeholders.Contains(t.Id)).Select(t => t.Id).Distinct().ToList();
+            var unknowns = goals.SelectMany(g => g.Terms).Where(t => t.Asked).DistinctBy(t => t.Id).ToList();
+            var phrased = unknowns.Any(t => t.Wh != null);
             var items = new List<AnswerItem>();
 
-            if (answer.WhWord is "when" or "why" or "how" || answer.WhWord == "where" && unknowns.Count == 0)
+            if (!phrased && (answer.WhWord is "when" or "why" or "how" || answer.WhWord == "where" && unknowns.Count == 0))
             {
                 // The event is known; the answer hangs off the stories it was read in
                 var anchor = good.FirstOrDefault();
@@ -519,16 +552,20 @@ public class QuestionAnswerer : IQuestionAnswerer
             }
             else
             {
-                foreach (var solution in good)
+                foreach (var unknown in unknowns)
                 {
-                    foreach (var unknown in unknowns)
+                    var found = new List<Found>();
+                    foreach (var solution in good)
                     {
-                        if (!solution.Bindings.TryGetValue(unknown, out var node) || items.Any(i => i.NodeId == node)) continue;
-                        var binding = solution.Outcomes.FirstOrDefault(o => o.Goal.Terms.Any(t => t.Id == unknown) && o.Outcome.Polarity != null).Outcome;
-                        items.Add(new AnswerItem
+                        if (!solution.Bindings.TryGetValue(unknown.Id, out var node) || found.Any(f => f.Item.NodeId == node)) continue;
+                        var binding = solution.Outcomes.FirstOrDefault(o => o.Goal.Terms.Contains(unknown) && o.Outcome.Polarity != null).Outcome;
+                        var name = await DescribeAsync(node);
+                        // "How big is Rex?" → very big
+                        if (unknown.IsDimension && binding?.Best is { } best && RelationType.Parse(best.Proof.Edge.Type).Wrappers.Contains("VERY")) name = $"very {name}";
+                        var item = new AnswerItem
                         {
                             NodeId = node,
-                            Name = await DescribeAsync(node),
+                            Name = name,
                             Relation = binding?.Relation,
                             Polarity = solution.Verdict switch
                             {
@@ -540,22 +577,170 @@ public class QuestionAnswerer : IQuestionAnswerer
                             Confidence = solution.Confidence,
                             Inferred = solution.Inferred,
                             Evidence = await RenderAsync(solution.Deciding.SelectMany(o => o.Claims).SelectMany(c => c.Proofs))
-                        });
+                        };
+                        found.Add(new Found(item, solution.Edges.ToList()));
                     }
+                    if (unknown.Type != null) found = await RefineAsync(unknown, found);
+                    if (unknown.Counted)
+                    {
+                        await CountAsync(answer, unknown, found, solutions);
+                        return;
+                    }
+                    items.AddRange(found.Select(f => f.Item).Where(i => items.All(x => x.NodeId != i.NodeId)));
                 }
                 answer.Evidence = items.SelectMany(i => i.Evidence).DistinctBy(e => e.EdgeId).ToList();
             }
 
-            answer.Items = items
-                .OrderBy(i => i.Polarity == "positive" ? 0 : 1)
-                .ThenBy(i => i.Inferred)
-                .ThenByDescending(i => i.Confidence)
-                .ThenBy(i => i.Name, StringComparer.Ordinal)
-                .ToList();
+            answer.Items = Sorted(items);
             answer.Verdict = answer.Items.Count > 0 ? Verdicts.Answered : Verdicts.Unknown;
             answer.Confidence = answer.Items.Count > 0 ? answer.Items.Max(i => i.Confidence) : 0;
             answer.Text = answer.Items.Count > 0 ? string.Join(", ", answer.Items.Select(i => i.Name)) : "Unknown.";
         }
+
+        private static List<AnswerItem> Sorted(IEnumerable<AnswerItem> items) => items
+            .OrderBy(i => i.Polarity == "positive" ? 0 : 1)
+            .ThenBy(i => i.Inferred)
+            .ThenByDescending(i => i.Confidence)
+            .ThenBy(i => i.Name, StringComparer.Ordinal)
+            .ToList();
+
+        /// <summary>An answer to one unknown, with the solution it came from and the edges that must hold for it.</summary>
+        private sealed record Found(AnswerItem Item, List<SemanticEdge> Edges);
+
+        /// <summary>
+        /// Answers to a typed unknown ("which dog", "what animal", "what color"), cleaned up:
+        ///   - the asked kind itself is no answer when something more specific was found ("which dog" → Rex, not dog);
+        ///   - of two kinds one above the other, only the lower (what animal is Rex → dog, not mammal);
+        ///   - "what kind of": an individual answers with its nearest kind below the asked one (Rex → poodle);
+        ///   - a value read from a word's prime gives way to the word ("huge" rather than "very big" from the same sentence).
+        /// </summary>
+        private async Task<List<Found>> RefineAsync(Term unknown, List<Found> found)
+        {
+            var kind = unknown.Type!;
+            if (found.Any(f => f.Item.NodeId != kind)) found = found.Where(f => f.Item.NodeId != kind).ToList();
+
+            if (unknown.KindOf)
+            {
+                var kinds = new List<Found>();
+                foreach (var f in found)
+                {
+                    if (await IsKindAsync(f.Item.NodeId))
+                    {
+                        kinds.Add(f);
+                        continue;
+                    }
+                    Step? nearest = null;
+                    foreach (var step in await SupertypesAsync(f.Item.NodeId))
+                    {
+                        if (step.Node == kind || Placeholders.Contains(step.Node) || await IsAAsync(step.Node, kind) == null) continue;
+                        nearest = step;
+                        break;
+                    }
+                    if (nearest == null || kinds.Any(k => k.Item.NodeId == nearest.Node)) continue;
+                    var evidence = await RenderAsync(Support(nearest.Path, "type"));
+                    f.Item.NodeId = nearest.Node;
+                    f.Item.Name = await NameAsync(nearest.Node);
+                    f.Item.Evidence = f.Item.Evidence.Concat(evidence).DistinctBy(e => e.EdgeId).ToList();
+                    var edges = f.Edges.Concat(nearest.Path).ToList();
+                    f.Item.Confidence = Combined(edges);
+                    kinds.Add(f with { Edges = edges });
+                }
+                found = kinds;
+            }
+
+            var keep = new List<Found>();
+            foreach (var f in found)
+            {
+                var node = f.Item.NodeId;
+                var shadowed = false;
+                foreach (var other in found.Where(o => o.Item.NodeId != node))
+                {
+                    // A kind above another answer is less specific
+                    if (await IsKindAsync(node) && await IsKindAsync(other.Item.NodeId) && await IsAAsync(other.Item.NodeId, node) != null) shadowed = true;
+                    // big, read from huge
+                    if (Lexicon.AdjectivePrimes.TryGetValue(other.Item.NodeId, out var prime) && prime.Prime == node) shadowed = true;
+                }
+                if (!shadowed) keep.Add(f);
+            }
+            return keep;
+        }
+
+        /// <summary>
+        /// "How many": each answer counts as its QUANTITY (two cats, four legs), else one for an individual. The QUANTITY
+        /// of a kind must come from the sentence that matched ("Dogs have four legs"), since a kind's number belongs to
+        /// what it was counted with. Several answers add up; any without a known number make the total "at least".
+        /// A denial with nothing found ("Dustin does not have a car") answers none.
+        /// </summary>
+        private async Task CountAsync(Answer answer, Term unknown, List<Found> found, List<Solution> solutions)
+        {
+            var total = 0;
+            var exact = true;
+            var edges = new List<SemanticEdge>();
+            foreach (var f in found)
+            {
+                edges.AddRange(f.Edges);
+                var assertions = f.Edges.SelectMany(AssertionKeys).ToHashSet(StringComparer.Ordinal);
+                var generic = await IsKindAsync(f.Item.NodeId);
+                var quantity = (await OutAsync(f.Item.NodeId))
+                    .Where(e => RelationType.Parse(e.Type) is { Core: "QUANTITY" } t && Classify(t.Wrappers, Array.Empty<string>()) == Polarity.Positive)
+                    .Select(e => (Edge: e, Same: AssertionKeys(e).Any(assertions.Contains)))
+                    .Where(q => q.Same || !generic)
+                    .OrderByDescending(q => q.Same)
+                    .ThenBy(q => q.Edge.Id, StringComparer.Ordinal)
+                    .Select(q => q.Edge)
+                    .FirstOrDefault();
+
+                if (quantity != null)
+                {
+                    f.Item.Quantity = await NameAsync(quantity.ToNodeId);
+                    f.Item.Evidence = f.Item.Evidence.Concat(await RenderAsync(new[] { new Proof(quantity, "quantity", Polarity.Positive) })).ToList();
+                    f.Item.Confidence = Combined(f.Edges.Append(quantity));
+                    edges.Add(quantity);
+                }
+                else if (!generic) f.Item.Quantity = "one";
+
+                if (f.Item.Quantity != null && NumberValue(f.Item.Quantity) is { } n) total += n;
+                else
+                {
+                    exact = false;
+                    total += 1;
+                }
+            }
+
+            answer.Items = Sorted(found.Select(f => f.Item));
+            answer.Evidence = answer.Items.SelectMany(i => i.Evidence).DistinctBy(e => e.EdgeId).ToList();
+            if (found.Count == 0)
+            {
+                var denial = solutions.Where(s => s.Verdict == Verdicts.No && s.Bindings.ContainsKey(unknown.Id)).OrderByDescending(s => s.Confidence).FirstOrDefault();
+                if (denial == null)
+                {
+                    answer.Text = "Unknown.";
+                    return;
+                }
+                answer.Verdict = Verdicts.Answered;
+                answer.Count = 0;
+                answer.Confidence = denial.Confidence;
+                answer.Evidence = await RenderAsync(denial.Deciding.SelectMany(o => o.Claims).SelectMany(c => c.Proofs));
+                answer.Text = "none";
+                return;
+            }
+
+            answer.Verdict = Verdicts.Answered;
+            answer.Confidence = Combined(edges);
+            var names = found.Count > 1 ? $" ({string.Join(", ", answer.Items.Select(i => i.Name))})" : string.Empty;
+            if (exact)
+            {
+                answer.Count = total;
+                answer.Text = NumberWord(total) + names;
+            }
+            else answer.Text = found.Count == 1 ? answer.Items[0].Quantity ?? "some" : $"at least {NumberWord(total)}{names}";
+        }
+
+        private static int? NumberValue(string word) =>
+            Lexicon.Numbers.TryGetValue(word, out var n) ? n : int.TryParse(word, out var digits) ? digits : null;
+
+        private static string NumberWord(int n) =>
+            Lexicon.Numbers.FirstOrDefault(p => p.Value == n).Key ?? n.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
         /// <summary>Stories a claim was read in: the story itself for an event, the asserting clause for a relation.</summary>
         private static IEnumerable<string> StoriesOf(Claim claim)

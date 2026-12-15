@@ -114,6 +114,22 @@ Can Tweety fly?  → yes (0.49)  Yes: IS: {Tweety, bird}; bird can fly
 
 - Verdicts: `yes`, `no`, `maybe` (MAYBE, might), `partly` (SOME / MANY / FEW), `conflicting` (equally specific evidence
   both ways), `unknown`; wh-questions return `answered` with `items` (who / what / where / when / why).
+- Wh-phrases ask for a typed unknown:
+
+  ```
+  Which dog does Dustin have?      → Rex, Max            (members of dog; not "dog" itself)
+  What animal is Fifi?             → poodle              (the most specific kind, not dog or animal)
+  What kind of dog does Anna have? → poodle              (an individual answers with its kind)
+  What color is Dustin's hair?     → brown               (DESCRIPTOR + KIND: {brown, color})
+  How big is Dumbo?                → huge                (inherited from elephants)
+  How many cats does Dustin have?  → two                 (count 2, from QUANTITY: {cat, two})
+  How many legs do dogs have?      → four                (the QUANTITY read with "dogs have legs")
+  How many cars does Dustin have?  → none                (count 0, from the denial)
+  ```
+
+  Color, size, age, height, length, weight, speed and temperature adjectives get lexical `KIND` edges when read
+  (`KIND: {brown, color}`), so the dimension is part of the evidence. Several matches add up
+  ("two (Max, Rex)"); a number that was never stated stays vague ("some", "many", "at least three").
 - Only asserted edges are evidence. `THINK` / `SAY` / `IF` / `WANT` / `QUESTION` facts are someone's report or a
   hypothesis: returned as `context`, never deciding.
 - Inference, each step labelled on the evidence: **subsumption** (Sundance IS dog, dog KIND animal → an animal; a kind

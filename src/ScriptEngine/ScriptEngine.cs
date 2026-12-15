@@ -32,7 +32,7 @@ public class ScriptEngine : IScriptEngine
 
     // ======================================================================================
 
-    private sealed record AdjectiveRef(string Lemma, string Text, List<string> Intensifiers, string? Degree, List<RgNoun> Owners, RgNoun? Than);
+    private sealed record AdjectiveRef(string Lemma, string Text, List<string> Intensifiers, string? Degree, List<RgNoun> Owners, RgNoun? Than, string? Wh = null);
 
     private sealed record RefNode(string Id, string Name, EdgeScope Scope, RgNoun? Noun = null, AdjectiveRef? Adjective = null, string? Prep = null);
 
@@ -275,7 +275,7 @@ public class ScriptEngine : IScriptEngine
             var owners = tree.Subjects.Cast<RgNoun>().ToList();
             if (tree.Verbs.FirstOrDefault()?.Voice == "passive") owners = tree.DirectObjects.Cast<RgNoun>().ToList();
             foreach (var complement in tree.Complements.Where(c => c.IsAdjective))
-                clause.Adjectives.Add(new AdjectiveRef(complement.Lemma, complement.Text, complement.Intensifiers, complement.Degree, owners, complement.Than));
+                clause.Adjectives.Add(new AdjectiveRef(complement.Lemma, complement.Text, complement.Intensifiers, complement.Degree, owners, complement.Than, complement.WhWord));
             foreach (var (noun, slot, _) in clause.Nouns)
             {
                 // "Sundance is a great dog": in a predicate nominal the adjective describes the subject, not every dog
@@ -384,6 +384,10 @@ public class ScriptEngine : IScriptEngine
                     return Matched(AdjectivesIn(c.Role, clause).Where(a => lemmas.Count == 0 || lemmas.Contains(a.Lemma)), match.Adjectives);
                 case "adjective_prime":
                     return Matched(AdjectivesIn(c.Role, clause).Where(a => Lexicon.AdjectivePrimes.TryGetValue(a.Lemma, out var p) && lemmas.Contains(p.Prime)), match.Adjectives);
+                case "adjective_class":
+                    // Value names one dimension (color); without it any adjective that gives a dimension's value matches
+                    return Matched(AdjectivesIn(c.Role, clause).Where(a => Lexicon.AdjectiveDimensions(a.Lemma).Any(d => c.Value == null || d == c.Value)),
+                        match.Adjectives);
                 case "intensifier":
                 {
                     var hits = AdjectivesIn(c.Role, clause).Where(a => a.Intensifiers.Any(lemmas.Contains)).ToList();
@@ -523,7 +527,7 @@ public class ScriptEngine : IScriptEngine
 
                 if (desc.StartsWith('#'))
                 {
-                    EmitDescriptor(clause, match, action, actionIndex, thing, desc[1..], Array.Empty<string>(), null);
+                    EmitDescriptor(clause, match, action, actionIndex, thing, desc[1..], Array.Empty<string>(), null, null);
                     continue;
                 }
                 foreach (var adjective in adjectives.ToList())
@@ -536,19 +540,21 @@ public class ScriptEngine : IScriptEngine
                         lemma = prime.Prime;
                         intensity = prime.Intensity;
                     }
-                    EmitDescriptor(clause, match, action, actionIndex, thing, lemma, IntensifierOperators(clause, adjective), intensity);
+                    EmitDescriptor(clause, match, action, actionIndex, thing, lemma, IntensifierOperators(clause, adjective), intensity, adjective.Wh);
                 }
             }
         }
 
         private void EmitDescriptor(Clause clause, Match match, Action action, int actionIndex, RefNode thing, string adjective,
-            IEnumerable<string> intensifierWrappers, string? intensity)
+            IEnumerable<string> intensifierWrappers, string? intensity, string? wh)
         {
             var wrappers = clause.ClauseOperators.Concat(FromOperators(clause, thing)).Concat(intensifierWrappers).ToList();
             if (intensity != null) wrappers.Add(intensity);
             if (action.Wrap != null) wrappers.Add(action.Wrap);
+            // "How big is Rex?": the adjective only names the dimension asked about
             Emit(clause, Compose(wrappers, "DESCRIPTOR"), thing, new RefNode(SemanticNode.BuildId(adjective), adjective, EdgeScope.Typical),
-                match.Script.ScriptId, match.Script.PrimeType, actionIndex, wrappers, thing.Noun?.NodeId);
+                match.Script.ScriptId, match.Script.PrimeType, actionIndex, wrappers, thing.Noun?.NodeId,
+                wh != null ? new Dictionary<string, string> { ["wh"] = wh } : null);
         }
 
         private static bool IsComplement(Clause clause, AdjectiveRef adjective) =>
@@ -594,6 +600,14 @@ public class ScriptEngine : IScriptEngine
                         var headNode = Node(clause, headNoun);
                         var descriptionNode = Node(clause, description);
                         if (headNode != null && descriptionNode != null) pairs.Add((headNode, descriptionNode));
+                    }
+                    return pairs;
+                case ("adjective", "adjective_class"):
+                    // brown → color; short → height and length
+                    foreach (var adjective in match.Adjectives.DistinctBy(a => a.Lemma))
+                    {
+                        foreach (var dimension in Lexicon.AdjectiveDimensions(adjective.Lemma))
+                            pairs.Add((Literal(adjective.Lemma) with { Adjective = adjective }, Literal(dimension)));
                     }
                     return pairs;
                 case ("adjective_owner", "than"):

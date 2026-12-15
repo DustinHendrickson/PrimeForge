@@ -187,6 +187,7 @@ public class RgTreeBuilder : IRgTreeBuilder
                 Text = adjective.Label,
                 Lemma = adjective.Lemma,
                 IsAdjective = true,
+                WhWord = NullIfEmpty(adjective.Feature("wh")),
                 Degree = NullIfEmpty(adjective.Feature("degree")),
                 Intensifiers = adjective.ChildrenWith("advmod").Select(a => a.Lemma).ToList()
             };

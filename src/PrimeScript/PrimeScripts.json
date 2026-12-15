@@ -766,6 +766,17 @@
       ]
     },
     {
+      "scriptId": "adjective_dimension", "lexical": true, "primeType": "KIND", "category": "Descriptors",
+      "description": "A descriptive adjective is a value of a dimension: brown is a kind of color, huge a kind of size. Lets \"What color is X?\" and \"How big is X?\" find their answers in the graph.",
+      "conditions": [ { "test": "adjective_class", "role": "any" } ],
+      "actions": [ { "createRelation": "KIND", "from": "adjective", "to": "adjective_class", "provenance": true } ],
+      "examples": [
+        { "sentence": "Dustin has brown hair.", "expect": [ "KIND: {brown, color}", "DESCRIPTOR: {hair, brown}" ] },
+        { "sentence": "Rex is a huge old dog.", "expect": [ "KIND: {huge, size}", "KIND: {old, age}" ] },
+        { "sentence": "The happy dog is short.", "expect": [ "KIND: {short, height}", "KIND: {short, length}" ], "reject": [ "KIND: {happy, color}", "KIND: {dog, color}" ] }
+      ]
+    },
+    {
       "scriptId": "good_evaluator", "primeType": "GOOD", "category": "Evaluators",
       "description": "good / nice / great / excellent → GOOD (great = VERY good).",
       "conditions": [ { "test": "adjective_prime", "role": "any", "lemmas": [ "good" ] } ],

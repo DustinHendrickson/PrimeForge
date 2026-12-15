@@ -218,6 +218,139 @@ public class QuestionAnswererTests
         Assert.Equal("BECAUSE", answer.Items[0].Relation);
     }
 
+    // ------------------------------------------------------------------ wh-phrases: which dog, what color, how many
+
+    [Fact]
+    public async Task WhichAndWhatNoun_AskForMembersOfTheNamedKind()
+    {
+        var g = new TestGraph();
+        await g.Say("Dustin has a dog named Rex. Dustin has a dog named Max. Dustin has a cat named Tom. Dogs are animals. Cats are animals. Rex is brown.");
+
+        var dogs = await ExpectItems(g, "Which dog does Dustin have?", "Rex", "Max");
+        Assert.DoesNotContain(dogs.Items, i => i.Name is "Tom" or "dog");
+        Assert.Contains(dogs.Items.Single(i => i.Name == "Rex").Evidence, e => e.Line == "IS: {Rex, dog}" && e.Rule == "type");
+
+        await ExpectItems(g, "What animal does Dustin have?", "Rex", "Max", "Tom");
+        var brown = await ExpectItems(g, "Which animal is brown?", "Rex");
+        Assert.Single(brown.Items);
+        await Expect(g, "Which cat is brown?", Verdicts.Unknown);
+    }
+
+    [Fact]
+    public async Task WhatKind_AnswersWithTheMostSpecificKind()
+    {
+        var g = new TestGraph();
+        await g.Say("Poodles are dogs. Dogs are animals. Fifi is a poodle. Anna has Fifi.");
+
+        // poodle, not dog or animal: a kind above another answer is less specific
+        Assert.Equal("poodle", (await ExpectItems(g, "What animal is Fifi?", "poodle")).Text);
+        Assert.Equal("poodle", (await ExpectItems(g, "What kind of animal is Fifi?", "poodle")).Text);
+
+        // An individual answers "what kind of" with its kind below the asked one
+        var kind = await ExpectItems(g, "What kind of dog does Anna have?", "poodle");
+        Assert.Contains(kind.Evidence, e => e.Line == "HAS: {Anna, Fifi}");
+        Assert.Contains(kind.Evidence, e => e.Line == "IS: {Fifi, poodle}");
+    }
+
+    [Fact]
+    public async Task WhatColor_AsksForADescriptorOfThatDimension()
+    {
+        var g = new TestGraph();
+        await g.Say("Dustin has brown hair. Rex is black. Dogs are friendly.");
+
+        var hair = await ExpectItems(g, "What color is Dustin's hair?", "brown");
+        Assert.Equal("brown", hair.Text);
+        Assert.Contains(hair.Evidence, e => e.Line == "DESCRIPTOR: {hair, brown}");
+        // That brown is a color is lexical knowledge, written when "brown" was read
+        Assert.Contains(hair.Evidence, e => e.Line == "KIND: {brown, color}" && e.Sources.SequenceEqual(new[] { SemanticGraphService.LexiconSourceId }));
+        Assert.Equal(g.Config.UserReliability * g.Config.SystemReliability, hair.Confidence, 6);
+
+        Assert.Equal("black", (await ExpectItems(g, "What colour is Rex?", "black")).Text);
+        // Friendly is no color, and nobody said what color dogs are
+        await Expect(g, "What color are dogs?", Verdicts.Unknown);
+    }
+
+    [Fact]
+    public async Task HowAdjective_AsksForTheValueOnThatScale()
+    {
+        var g = new TestGraph();
+        await g.Say("Rex is very big. Elephants are huge. Dumbo is an elephant.");
+
+        Assert.Equal("very big", (await ExpectItems(g, "How big is Rex?", "very big")).Text);
+        // Inherited from the kind; huge rather than the "very big" read from it
+        var dumbo = await ExpectItems(g, "How big is Dumbo?", "huge");
+        Assert.Single(dumbo.Items);
+        Assert.True(dumbo.Items[0].Inferred);
+        await Expect(g, "How old is Rex?", Verdicts.Unknown);
+    }
+
+    [Fact]
+    public async Task HowMany_CountsWhatMatches()
+    {
+        var g = new TestGraph();
+        await g.Say("Dustin has two cats. Anna has a dog named Rex. Anna has a dog named Max. Anna has many friends.");
+
+        var cats = await ExpectItems(g, "How many cats does Dustin have?", "cat");
+        Assert.Equal(2, cats.Count);
+        Assert.Equal("two", cats.Text);
+        Assert.Contains(cats.Evidence, e => e.Line == "QUANTITY: {cat, two}" && e.Rule == "quantity");
+
+        // Separate individuals add up, and each must hold
+        var dogs = await ExpectItems(g, "How many dogs does Anna have?", "Rex", "Max");
+        Assert.Equal(2, dogs.Count);
+        Assert.Equal("two (Max, Rex)", dogs.Text);
+        Assert.Equal(g.Config.UserReliability * g.Config.UserReliability, dogs.Confidence, 6);
+
+        var friends = await ExpectItems(g, "How many friends does Anna have?", "friend");
+        Assert.Null(friends.Count);
+        Assert.Equal("many", friends.Text);
+    }
+
+    [Fact]
+    public async Task HowMany_TakesAKindsNumberFromTheSentenceThatMatched()
+    {
+        var g = new TestGraph();
+        await g.Say("Dogs have four legs. Spiders have eight legs. Rex is a dog. Dustin does not have a car.");
+
+        // Both numbers are QUANTITY edges of leg: only the one asserted with "dogs have legs" counts for dogs
+        Assert.Equal(4, (await g.Ask("How many legs do dogs have?")).Count);
+        Assert.Equal(8, (await g.Ask("How many legs do spiders have?")).Count);
+        var rex = await g.Ask("How many legs does Rex have?");
+        Assert.Equal("four", rex.Text);
+        Assert.True(rex.Items.Single().Inferred);
+
+        var cars = await g.Ask("How many cars does Dustin have?");
+        Assert.Equal(Verdicts.Answered, cars.Verdict);
+        Assert.Equal(0, cars.Count);
+        Assert.Equal("none", cars.Text);
+        Assert.Contains(cars.Evidence, e => e.Polarity == "negative");
+    }
+
+    [Theory]
+    [InlineData("What color is Dustin's hair?", "attr:(color/NN det:(What/DT))")]
+    [InlineData("Which dog does Dustin have?", "dobj:(dog/NN det:(Which/DT))")]
+    [InlineData("How many legs do dogs have?", "dobj:(legs/NNS det:(How/DT) det:(many/DT))")]
+    [InlineData("Which animal is brown?", "nsubj:(animal/NN det:(Which/DT))")]
+    [InlineData("What kind of animal is Rex?", "attr:(animal/NN det:(What/DT))")]
+    [InlineData("How big is Rex?", "nsubj:(Rex/NNP) acomp:(big/JJ)")]
+    [InlineData("What sound does a dog make?", "dobj:(sound/NN det:(What/DT))")]
+    public void WhPhrases_ParseAsOneNounPhrase(string question, string expected)
+    {
+        var tree = new SyntaxParser(new Tokenizer()).ParseSentences(new Normalizer().Normalize(question)).Single();
+        Assert.Contains(expected, tree.ToString());
+    }
+
+    [Fact]
+    public void WhPhrases_IntroduceTheUnknown_AndHowManyIsNotMany()
+    {
+        var read = new TestGraph().Compile("How many cats does Dustin have?");
+        StoryStorageAssert.Check(read, new[] { "QUESTION(HAS): {Dustin, cat}" }, new[] { "QUESTION(MANY(HAS)): {Dustin, cat}", "QUANTITY: {cat, many}" },
+            "how many");
+        var typing = read.Sentences.Single().Result.Triples.Single(t => t.Provenance.ScriptId == "referent");
+        Assert.Equal("wh:how many", typing.Metadata["resolution"]);
+        Assert.Equal("how many", read.Sentences.Single().RgTree.WhWord);
+    }
+
     // ------------------------------------------------------------------ reading context
 
     [Fact]
