@@ -517,7 +517,7 @@ $('#memory-toggle').addEventListener('click', () => setMemoryOpen(!memoryPanel.c
 $('#memory-close').addEventListener('click', () => setMemoryOpen(false));
 
 $('#reset').addEventListener('click', async () => {
-  if (state.busy || !confirm('Forget everything PrimeForge has learned, including documents read and the review queue, and start a new conversation?')) return;
+  if (state.busy || !confirm('Forget everything PrimeForge has learned, including documents read and the review queue, and start a new conversation? Saved facts are deleted and cannot be recovered. Molecules you saved are kept.')) return;
   try {
     await api('/api/memory/reset', { method: 'POST' });
   } catch (error) {

@@ -156,7 +156,7 @@ public class LibraryService
             };
 
             // The whole document is one discourse: "they" in one sentence can mean the penguins of the one before
-            var reading = _reading.Compile(text, new DiscourseContext($"doc:{id}", source.WitnessId));
+            var reading = _reading.Compile(text, _reading.NewDiscourse($"doc:{id}", source.WitnessId));
             var topic = ReadingGate.TopicOf(title);
             foreach (var sentence in reading.Sentences.Take(Math.Max(1, request.MaxSentences)))
             {

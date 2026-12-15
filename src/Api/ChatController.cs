@@ -58,7 +58,7 @@ public class ChatController : ControllerBase
     [HttpPost("memory/reset")]
     public IActionResult Reset()
     {
-        if (!_chat.Reset()) return Conflict("Only the in-memory graph can be reset from here.");
+        if (!_chat.Reset()) return Conflict("Only a local graph (SQLite or in memory) can be reset from here.");
         _library.Reset();
         _queue.Clear();
         return NoContent();

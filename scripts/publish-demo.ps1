@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
-    Builds the PrimeForge demo app: one self-contained executable that keeps its graph in memory and opens its web
-    interface in the browser. Nothing else needs to be installed to run it (no .NET, no database).
+    Builds the PrimeForge demo app: one self-contained executable that keeps its graph in a SQLite file beside it
+    (data/graph.db) and opens its web interface in the browser. Nothing else needs to be installed to run it (no
+    .NET, no database server).
 
 .EXAMPLE
     ./scripts/publish-demo.ps1

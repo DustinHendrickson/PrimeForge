@@ -18,6 +18,9 @@ public interface IReadingService
     /// </summary>
     DiscourseContext Conversation(string? conversationId, string speakerId, string? addresseeId = null);
 
+    /// <summary>A discourse of its own that is written to the graph (a document), its ids marked with this run's mark.</summary>
+    DiscourseContext NewDiscourse(string discourseId, string speakerId);
+
     /// <summary>Writes one compiled sentence to the graph as assertions from the source (what ReadAsync does per sentence).</summary>
     Task<SemanticResultReinforcement> WriteAsync(SentenceReading sentence, string sourceId, double reliability, DocumentRef? document = null);
 }

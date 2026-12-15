@@ -48,6 +48,16 @@ public interface ISemanticEdgeRepository
     Task<int> SetSourceReliabilityAsync(string sourceId, double reliability);
 }
 
+/// <summary>A graph this process owns (in memory or in a local file): it can be listed whole and wiped.</summary>
+public interface ILocalGraph : ISemanticEdgeRepository
+{
+    /// <summary>Forgets everything (the demo's Start over).</summary>
+    void Clear();
+
+    /// <summary>Every edge, ordered by id (for inspection and tests).</summary>
+    IReadOnlyList<SemanticEdge> AllEdges();
+}
+
 public class EdgeUpsertRequest
 {
     public SemanticNode From { get; set; } = new();

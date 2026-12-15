@@ -7,7 +7,7 @@ namespace PrimeForge;
 /// Used by unit tests and as a fallback when no graph database is configured.
 /// Returns copies so callers cannot mutate stored state without going through UpsertAndReinforceAsync.
 /// </summary>
-public class InMemorySemanticEdgeRepository : ISemanticEdgeRepository
+public class InMemorySemanticEdgeRepository : ILocalGraph
 {
     private readonly IReinforcementEngine _engine;
     private readonly Dictionary<string, SemanticNode> _nodes = new(StringComparer.Ordinal);

@@ -52,8 +52,7 @@ public class MoleculeWorkbench
         _scripts = scripts;
         _reading = reading;
         _log = log;
-        var directory = configuration["PrimeForge:DataDirectory"];
-        _file = directory == "" ? null : Path.Combine(directory ?? Path.Combine(AppContext.BaseDirectory, "data"), "molecules.json");
+        _file = DataFolder.Resolve(configuration) is { } folder ? Path.Combine(folder, "molecules.json") : null;
         Load();
     }
 

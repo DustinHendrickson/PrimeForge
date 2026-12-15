@@ -5,7 +5,7 @@ using System.Net.Sockets;
 namespace PrimeForge;
 
 /// <summary>
-/// The packaged app (PrimeForge.exe): an in-memory graph, reachable from this computer only, opened in the browser.
+/// The packaged app (PrimeForge.exe): a graph kept in a file beside it, reachable from this computer only, opened in the browser.
 /// On when PrimeForge:Demo is true, or when the build set the PrimeForge.Demo switch (dotnet publish -p:PrimeForgeDemo=true).
 /// </summary>
 public static class DemoMode
@@ -20,7 +20,7 @@ public static class DemoMode
     /// </summary>
     public static void Configure(WebApplicationBuilder builder)
     {
-        builder.Configuration["PrimeForge:GraphStore"] ??= "memory";
+        builder.Configuration["PrimeForge:GraphStore"] ??= "sqlite";
         // A console window people read: startup and problems, not every request
         builder.Configuration["Logging:LogLevel:Microsoft.AspNetCore"] ??= "Warning";
         // Answer only requests addressed to this computer (no other site can reach the API by DNS rebinding)
@@ -35,7 +35,10 @@ public static class DemoMode
         var url = app.Urls.FirstOrDefault()?.Replace("://127.0.0.1", "://localhost").Replace("://[::1]", "://localhost") ?? $"http://localhost:{PreferredPort}";
         Console.WriteLine();
         Console.WriteLine($"  PrimeForge is running at {url}");
-        Console.WriteLine("  Memory lives in this process: closing this window stops PrimeForge and forgets everything.");
+        Console.WriteLine(app.Services.GetRequiredService<ISemanticEdgeRepository>() is SqliteSemanticEdgeRepository saved
+            ? $"  Memory is saved in {Path.GetFullPath(saved.Path)}; Start over in the app wipes it."
+            : "  Memory lives in this process and is forgotten when PrimeForge stops.");
+        Console.WriteLine("  Closing this window stops PrimeForge.");
         Console.WriteLine();
         if (!app.Configuration.GetValue("PrimeForge:OpenBrowser", true)) return;
         try

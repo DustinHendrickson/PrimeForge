@@ -8,7 +8,7 @@ This system provides:
 - Deterministic parsing of English sentences into syntax trees
 - Mapping to Residential Grammar (RG) Trees
 - Rule-based semantic compilation using Prime Scripts
-- Graph persistence in Neo4j with full provenance tracking
+- Graph persistence with full provenance tracking: in a SQLite file (nothing to install), in Neo4j, or in memory
 - Query APIs for semantic facts and grounding payloads
 
 ## Try It: the Demo App
@@ -28,15 +28,16 @@ shows a chat at http://localhost:5288:
 The **Read**, **Review** and **Scripts** tabs teach it from vetted human writing; see
 [Teaching It by Reading](#teaching-it-by-reading).
 
-The build is not code-signed, so Windows may warn about an unknown publisher (*More info* → *Run anyway*). Memory
-lives in the process: closing the window forgets everything.
+The build is not code-signed, so Windows may warn about an unknown publisher (*More info* → *Run anyway*). What it
+learns is saved in `data/graph.db` beside the exe, so it is still there next time; *Start over* in the app wipes it.
+Start it with `--PrimeForge:GraphStore=memory` to keep nothing on disk.
 
 To build it yourself (any [runtime identifier](https://learn.microsoft.com/dotnet/core/rid-catalog), e.g. `linux-x64`):
 ```
 ./scripts/publish-demo.ps1 -Runtime win-x64
 ```
-This writes `artifacts/PrimeForge-<version>-<runtime>.zip`. The demo switch is compiled in, so the app defaults to an
-in-memory graph, answers only on localhost, and opens the browser (`--PrimeForge:OpenBrowser=false` stops that).
+This writes `artifacts/PrimeForge-<version>-<runtime>.zip`. The demo switch is compiled in, so the app defaults to a
+SQLite graph file, answers only on localhost, and opens the browser (`--PrimeForge:OpenBrowser=false` stops that).
 
 ## Architecture
 
@@ -66,6 +67,7 @@ The system consists of the following modules:
 
 - .NET 8.0
 - Neo4j.Driver 5.14.0
+- Microsoft.Data.Sqlite 8.0.11 (the SQLite graph store)
 - Newtonsoft.Json 13.0.3
 - System.Text.Json 10.0.16
 - Anthropic 13.21.0 (the demo chat's Claude client)
@@ -81,14 +83,25 @@ Start the API server (uses Neo4j at `bolt://localhost:7687`):
 dotnet run --project PrimeForge.csproj
 ```
 
-Without a database, keep the graph in process (nothing persists between runs):
+Without a database server, keep the graph in a SQLite file. Nothing to install: the engine ships inside the app.
+The file is `graph.db` in the data folder (`PrimeForge:DataDirectory`, default `data/` beside the app), or
+`PrimeForge:GraphFile`:
+```
+PrimeForge__GraphStore=sqlite dotnet run --project PrimeForge.csproj
+```
+
+Or keep it in process only (nothing persists between runs):
 ```
 PrimeForge__GraphStore=memory dotnet run --project PrimeForge.csproj
 ```
 
+The SQLite file holds nodes and edges as JSON with their lookup columns indexed; any SQLite viewer can open it. One
+PrimeForge at a time should use a file. Each run marks the ids it creates (`dog#chat-7~k3f9a2.1`), so a graph that
+outlives the process never mistakes a new individual for an old one.
+
 The web interface (the demo chat) is served at the root, e.g. http://localhost:5000/. Its API: `POST /api/chat`
 `{ conversationId, text, speaker: "user" | "llm" }`, `GET|POST /api/chat/settings`, `GET /api/memory`,
-`POST /api/memory/reset` (in-memory graph only).
+`POST /api/memory/reset` (SQLite or in-memory graph; a Neo4j graph cannot be wiped from here).
 
 Send a POST request to `/api/parse` with a sentence to process it.
 
@@ -99,6 +112,11 @@ Query endpoints available under `/api/query/`.
 Run unit tests:
 ```
 dotnet test tests/PrimeForge.Tests/PrimeForge.Tests.csproj --filter Category=Unit
+```
+
+Run every test against the SQLite store instead of the in-memory one:
+```
+PRIMEFORGE_TEST_STORE=sqlite dotnet test tests/PrimeForge.Tests/PrimeForge.Tests.csproj
 ```
 
 Run integration tests (set `PRIMEFORGE_NEO4J_URI`, and optionally `PRIMEFORGE_NEO4J_USER` / `PRIMEFORGE_NEO4J_PASSWORD`, to a disposable Neo4j 5 database; skipped otherwise):

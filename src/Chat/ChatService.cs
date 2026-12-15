@@ -58,7 +58,7 @@ public class MemoryView
     /// <summary>Facts not shown: background knowledge (the lexicon, unsourced associations) when it is hidden, or past the limit.</summary>
     public int Hidden { get; set; }
 
-    /// <summary>The in-memory graph can be wiped; a Neo4j graph cannot (from here).</summary>
+    /// <summary>A local graph (in memory or a file) can be wiped; a Neo4j graph cannot (from here).</summary>
     public bool CanReset { get; set; }
 }
 
@@ -219,7 +219,7 @@ public class ChatService
     {
         limit = Math.Clamp(limit, 1, 2000);
         var terms = (query ?? string.Empty).ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        var view = new MemoryView { CanReset = _repository is InMemorySemanticEdgeRepository };
+        var view = new MemoryView { CanReset = _repository is ILocalGraph };
         var names = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var fact in await _repository.GetRecentFactsAsync(10000))
         {
@@ -269,11 +269,11 @@ public class ChatService
         }).ToList()
     };
 
-    /// <summary>Forgets every fact and conversation. Only the in-memory graph can be reset.</summary>
+    /// <summary>Forgets every fact and conversation. Only a graph this process owns (in memory or a local file) can be reset.</summary>
     public bool Reset()
     {
-        if (_repository is not InMemorySemanticEdgeRepository memory) return false;
-        memory.Clear();
+        if (_repository is not ILocalGraph local) return false;
+        local.Clear();
         _histories.Clear();
         return true;
     }

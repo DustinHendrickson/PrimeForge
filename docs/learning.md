@@ -231,4 +231,6 @@ that is still one source. Here is the design for that next step. It is not built
 - Some wrong facts still get through (see the sample above); review catches them one at a time.
 - The Neo4j repository supports the new review operations (get edge by id, revise, delete, re-weigh), but they have
   only been tested against the in-memory graph.
-- Memory in the demo is in-process. Documents, the queue and facts are lost on exit; only saved molecules persist.
+- The demo saves facts (`data/graph.db`) and molecules across restarts. The Read tab's document reports, the review
+  queue and the misreads list are still kept in the process: after a restart the facts remain, with their provenance,
+  but the queue starts empty.
