@@ -605,13 +605,15 @@
       ]
     },
     {
-      "scriptId": "possessive_s", "primeType": "MINE", "category": "Possession",
+      "scriptId": "possessive_s", "presupposed": true, "primeType": "MINE", "category": "Possession",
       "description": "X's Y / my Y: X has Y.",
       "conditions": [ { "test": "possessor", "role": "any" } ],
       "actions": [ { "createRelation": "HAS", "from": "possessor", "to": "possessed", "provenance": true } ],
       "examples": [
         { "sentence": "Dustin's dog is very big.", "expect": [ "HAS: {Dustin, dog}", "VERY(DESCRIPTOR): {dog, big}" ] },
-        { "sentence": "My dog is brown.", "expect": [ "HAS: {I, dog}", "DESCRIPTOR: {dog, brown}" ] }
+        { "sentence": "My dog is brown.", "expect": [ "HAS: {I, dog}", "DESCRIPTOR: {dog, brown}" ] },
+        { "sentence": "Dustin's hair is not black.", "expect": [ "HAS: {Dustin, hair}", "NOT(DESCRIPTOR): {hair, black}" ], "reject": [ "NOT(HAS): {Dustin, hair}" ] },
+        { "sentence": "My dog cannot swim.", "expect": [ "HAS: {I, dog}" ], "reject": [ "NOT(CAN(HAS)): {I, dog}" ] }
       ]
     },
     {
@@ -623,11 +625,12 @@
       "examples": [ { "sentence": "The book is mine.", "expect": [ "HAS: {I, book}" ], "reject": [ "IS: {book, I}" ] } ]
     },
     {
-      "scriptId": "possession_of", "primeType": "MINE", "category": "Possession",
+      "scriptId": "possession_of", "presupposed": true, "primeType": "MINE", "category": "Possession",
       "description": "the Y of X: Y belongs to X.",
       "conditions": [ { "test": "of_phrase", "role": "any" } ],
       "actions": [ { "createRelation": "POSSESSION_OF", "from": "of_head", "to": "of_object", "provenance": true } ],
-      "examples": [ { "sentence": "The leg of the dog is long.", "expect": [ "POSSESSION_OF: {leg, dog}", "DESCRIPTOR: {leg, long}" ] } ]
+      "examples": [ { "sentence": "The leg of the dog is long.", "expect": [ "POSSESSION_OF: {leg, dog}", "DESCRIPTOR: {leg, long}" ] },
+        { "sentence": "The leg of the dog is not long.", "expect": [ "POSSESSION_OF: {leg, dog}", "NOT(DESCRIPTOR): {leg, long}" ], "reject": [ "NOT(POSSESSION_OF): {leg, dog}" ] } ]
     },
 
     // =====================================================================================
@@ -649,11 +652,23 @@
       "examples": [ { "sentence": "Dogs have four legs.", "expect": [ "PART: {leg, dog}" ] } ]
     },
     {
-      "scriptId": "part_of_phrase", "primeType": "PART", "category": "Relational substantives",
+      "scriptId": "part_of_phrase", "presupposed": true, "primeType": "PART", "category": "Relational substantives",
       "description": "the <body part> of X: PART of X.",
       "conditions": [ { "test": "noun_class", "role": "any", "value": "body_part" }, { "test": "of_phrase", "role": "any" } ],
       "actions": [ { "createRelation": "PART", "from": "of_head", "to": "of_object", "provenance": true } ],
-      "examples": [ { "sentence": "The leg of the dog is long.", "expect": [ "PART: {leg, dog}" ] } ]
+      "examples": [ { "sentence": "The leg of the dog is long.", "expect": [ "PART: {leg, dog}" ] },
+        { "sentence": "Maybe the leg of the dog is long.", "expect": [ "PART: {leg, dog}", "MAYBE(DESCRIPTOR): {leg, long}" ], "reject": [ "MAYBE(PART): {leg, dog}" ] } ]
+    },
+    {
+      "scriptId": "part_possessive", "presupposed": true, "primeType": "PART", "category": "Relational substantives",
+      "description": "X's <body part>: PART of X (Dustin's hair, my leg), as \"X has a <body part>\" says it.",
+      "conditions": [ { "test": "possessor", "role": "any", "value": "body_part" } ],
+      "actions": [ { "createRelation": "PART", "from": "possessed", "to": "possessor", "provenance": true } ],
+      "examples": [
+        { "sentence": "Dustin's hair is brown.", "expect": [ "PART: {hair, Dustin}", "HAS: {Dustin, hair}" ] },
+        { "sentence": "Dustin's hair is not black.", "expect": [ "PART: {hair, Dustin}" ], "reject": [ "NOT(PART): {hair, Dustin}" ] },
+        { "sentence": "Dustin's dog licked Anna's hand.", "expect": [ "PART: {hand, Anna}" ], "reject": [ "PART: {dog, Dustin}" ] }
+      ]
     },
 
     // =====================================================================================
@@ -762,7 +777,11 @@
       "actions": [ { "createDescriptor": "adjective_owner", "desc": "modifier", "provenance": true } ],
       "examples": [
         { "sentence": "Dustin has brown hair.", "expect": [ "DESCRIPTOR: {hair, brown}" ] },
-        { "sentence": "Sundance is a great dog.", "expect": [ "DESCRIPTOR: {Sundance, great}", "IS: {Sundance, dog}" ], "reject": [ "DESCRIPTOR: {dog, great}" ] }
+        { "sentence": "Sundance is a great dog.", "expect": [ "DESCRIPTOR: {Sundance, great}", "IS: {Sundance, dog}" ], "reject": [ "DESCRIPTOR: {dog, great}" ] },
+        { "sentence": "The big dog is not brown.", "expect": [ "DESCRIPTOR: {dog, big}", "NOT(DESCRIPTOR): {dog, brown}" ], "reject": [ "NOT(DESCRIPTOR): {dog, big}" ] },
+        { "sentence": "The brown dog did not bark.", "expect": [ "DESCRIPTOR: {dog, brown}" ], "reject": [ "NOT(DESCRIPTOR): {dog, brown}" ] },
+        { "sentence": "Sundance is not a great dog.", "expect": [ "NOT(DESCRIPTOR): {Sundance, great}" ], "reject": [ "DESCRIPTOR: {Sundance, great}" ] },
+        { "sentence": "Dustin does not have brown hair.", "expect": [ "NOT(DESCRIPTOR): {hair, brown}" ], "reject": [ "DESCRIPTOR: {hair, brown}" ] }
       ]
     },
     {

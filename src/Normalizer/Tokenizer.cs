@@ -23,6 +23,41 @@ public class Tokenizer : ITokenizer
 
     private static readonly string[] Clitics = { "n't", "'s", "'m", "'re", "'ve", "'ll", "'d" };
 
+    /// <summary>Contractions whose first part was respelled when split (can't → can n't): put back as written.</summary>
+    private static readonly Dictionary<string, string> Rejoined = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["can"] = "can't", ["will"] = "won't", ["shall"] = "shan't"
+    };
+
+    /// <summary>
+    /// Tokens back to readable text, for sentence text shown to people and kept as provenance: clitics and punctuation
+    /// rejoin their word ("Dustin 's hair ?" → "Dustin's hair?"), joined prepositions get their space back.
+    /// </summary>
+    public static string Detokenize(IEnumerable<string> tokens)
+    {
+        var text = new System.Text.StringBuilder();
+        var lastWord = "";
+        var openBracket = false;
+        foreach (var token in tokens)
+        {
+            if (token.Equals("n't", StringComparison.OrdinalIgnoreCase) && Rejoined.TryGetValue(lastWord, out var whole))
+            {
+                // Replace the stem with the whole contraction, keeping its capital ("Won't")
+                text.Length -= lastWord.Length;
+                text.Append(char.IsUpper(lastWord[0]) ? char.ToUpperInvariant(whole[0]) + whole[1..] : whole);
+                lastWord = whole;
+                continue;
+            }
+            var attachLeft = token is "." or "," or "!" or "?" or ";" or ":" or ")"
+                || Clitics.Contains(token, StringComparer.OrdinalIgnoreCase);
+            if (text.Length > 0 && !attachLeft && !openBracket) text.Append(' ');
+            text.Append(token.Replace('_', ' '));
+            openBracket = token == "(";
+            lastWord = token;
+        }
+        return text.ToString();
+    }
+
     public List<string> Tokenize(string input)
     {
         var raw = new List<string>();
@@ -35,7 +70,9 @@ public class Tokenizer : ITokenizer
 
     private static IEnumerable<string> SplitContraction(string word)
     {
-        if (IrregularContractions.TryGetValue(word, out var parts)) return parts;
+        // "Can't you?" keeps its capital: Can n't
+        if (IrregularContractions.TryGetValue(word, out var parts))
+            return char.IsUpper(word[0]) ? parts.Select((p, i) => i == 0 ? char.ToUpperInvariant(p[0]) + p[1..] : p) : parts;
 
         foreach (var clitic in Clitics)
         {

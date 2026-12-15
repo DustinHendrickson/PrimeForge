@@ -96,13 +96,23 @@ public class QueryService : IQueryService
     {
         // A throwaway discourse: reading the prompt must not change the graph or any conversation's referents
         var reading = _reading.Compile(text, new DiscourseContext("context"));
-        var seeds = reading.Sentences
-            .SelectMany(s => s.Result.Triples.Where(t => !t.IsStoryEdge))
-            .SelectMany(t => new[] { t.ResolvedSubjectId, t.ResolvedObjectId })
-            .Where(id => !id.Contains("#context.", StringComparison.Ordinal))
-            .Distinct()
-            .OrderBy(id => id, StringComparer.Ordinal)
-            .ToList();
+        return await BuildContextAsync(reading.Sentences, maxDepth, threshold, maxFacts);
+    }
+
+    public async Task<GroundingContext> BuildContextAsync(IReadOnlyList<SentenceReading> sentences, int maxDepth = 2, double threshold = 0.01,
+        int maxFacts = 25)
+    {
+        var seeds = new List<string>();
+        foreach (var id in sentences
+                     .SelectMany(s => s.Result.Triples.Where(t => !t.IsStoryEdge))
+                     .SelectMany(t => new[] { t.ResolvedSubjectId, t.ResolvedObjectId })
+                     .Where(id => !id.StartsWith("story:", StringComparison.Ordinal))
+                     .Distinct()
+                     .OrderBy(id => id, StringComparer.Ordinal))
+        {
+            // Someone or something the text only now introduces has nothing to recall
+            if (await _edgeRepo.GetNodeAsync(id) != null || (await _edgeRepo.GetEdgesForNodeAsync(id)).Count > 0) seeds.Add(id);
+        }
 
         var activated = await _activation.ActivateAsync(seeds, maxDepth, threshold);
         var context = new GroundingContext { Seeds = seeds, Activated = activated.Take(maxFacts).ToList() };
@@ -113,9 +123,12 @@ public class QueryService : IQueryService
             foreach (var fact in await _edgeRepo.GetKnowledgeAboutAsync(nodeId))
             {
                 if (fact.Edge.FromNodeId.StartsWith("story:", StringComparison.Ordinal) || !seen.Add(fact.Edge.Id)) continue;
+                var (from, to) = (await NameAsync(fact.Edge.FromNodeId), await NameAsync(fact.Edge.ToNodeId));
+                // "IS: {hair, hair}" only types a referent by its own noun
+                if (fact.Edge.Type == "IS" && from == to) continue;
                 context.Facts.Add(new GroundedFact
                 {
-                    Line = $"{fact.Edge.Type}: {{{fact.Edge.FromNodeId}, {fact.Edge.ToNodeId}}}",
+                    Line = $"{fact.Edge.Type}: {{{from}, {to}}}",
                     EdgeId = fact.Edge.Id,
                     Confidence = fact.Edge.Confidence,
                     Strength = fact.RetrievalProbability,
@@ -129,6 +142,13 @@ public class QueryService : IQueryService
             .Take(maxFacts)
             .ToList();
         return context;
+    }
+
+    /// <summary>A referent's name ("hair", not hair#demo.1; a story by its event, "bark"), for lines a reader or an LLM sees.</summary>
+    private async Task<string> NameAsync(string nodeId)
+    {
+        var name = (await _edgeRepo.GetNodeAsync(nodeId))?.Name is { Length: > 0 } stored ? stored : nodeId;
+        return name.StartsWith("story:", StringComparison.Ordinal) && name.Length > 6 ? name[6..] : name;
     }
 
     private async Task<List<SemanticEdge>> OutgoingAsync(string nodeId, string type) =>

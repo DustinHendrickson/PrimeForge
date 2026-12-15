@@ -37,12 +37,7 @@ public class QuestionAnswerer : IQuestionAnswerer
 
     public async Task<AskResult> AskAsync(AskRequest request)
     {
-        // Read inside a copy of the conversation: pronouns resolve as they would there, and the conversation is untouched
-        var live = request.ConversationId == null ? null : _discourses.Find(request.ConversationId);
-        var discourse = live?.Snapshot() ?? new DiscourseContext(request.ConversationId ?? "ask");
-        if (request.SpeakerId != null) discourse.SpeakerId = request.SpeakerId;
-        if (request.AddresseeId != null) discourse.AddresseeId = request.AddresseeId;
-
+        var discourse = Snapshot(request.ConversationId, request.SpeakerId, request.AddresseeId, "ask");
         var result = new AskResult();
         foreach (var sentence in _reading.Compile(request.Question, discourse).Sentences.Where(s => s.RgTree.Mood == "interrogative"))
         {
@@ -51,6 +46,30 @@ public class QuestionAnswerer : IQuestionAnswerer
             result.Answers.Add(answer);
         }
         return result;
+    }
+
+    public async Task<CheckResult> CheckAsync(CheckRequest request)
+    {
+        // Every sentence is compiled (so later pronouns resolve), but only statements assert anything
+        var discourse = Snapshot(request.ConversationId, request.SpeakerId, request.AddresseeId, "check");
+        var result = new CheckResult();
+        foreach (var sentence in _reading.Compile(request.Text, discourse).Sentences.Where(s => s.RgTree.Mood == "declarative"))
+            result.Sentences.Add(await CheckAsync(sentence));
+        return result;
+    }
+
+    public Task<Answer> AnswerAsync(SentenceReading question) => new Session(_repository).AnswerAsync(question);
+
+    public Task<SentenceCheck> CheckAsync(SentenceReading statement) => new Session(_repository).CheckAsync(statement);
+
+    /// <summary>A copy of the conversation to read in: pronouns resolve as they would there, and the conversation is untouched.</summary>
+    private DiscourseContext Snapshot(string? conversationId, string? speakerId, string? addresseeId, string fallbackId)
+    {
+        var live = conversationId == null ? null : _discourses.Find(conversationId);
+        var discourse = live?.Snapshot() ?? new DiscourseContext(conversationId ?? fallbackId);
+        if (speakerId != null) discourse.SpeakerId = speakerId;
+        if (addresseeId != null) discourse.AddresseeId = addresseeId;
+        return discourse;
     }
 
     /// <summary>Retrieval strengthens what was retrieved: SuccessfulUse on every edge that decided the answer.</summary>
@@ -231,7 +250,12 @@ public class QuestionAnswerer : IQuestionAnswerer
             $"{RelationType.Compose(Operators, "EVENT")}: {{{Event}, {string.Join(", ", Roles.Select(r => $"{r.Role} {r.Term}"))}}}";
     }
 
-    private static List<Goal> BuildGoals(SemanticResult result)
+    /// <summary>
+    /// The goals a sentence sets. A question's are its QUESTION(...) facts, less the QUESTION; a statement's
+    /// (<paramref name="claims"/>) are the facts it asserts, operators and all ("Pingu cannot fly" asks for NOT(CAN)).
+    /// Either way, someone or something the sentence introduces ("a dog") is an unknown to be found.
+    /// </summary>
+    private static List<Goal> BuildGoals(SemanticResult result, bool claims = false)
     {
         var triples = result.Triples;
         var introduced = triples.Where(t => t.Provenance.ScriptId == "referent")
@@ -259,7 +283,7 @@ public class QuestionAnswerer : IQuestionAnswerer
                 || t.Provenance.ScriptId.StartsWith("molecule:", StringComparison.Ordinal))
                 continue;
             var type = RelationType.Parse(t.Type);
-            if (!type.Wrappers.Contains("QUESTION")) continue;
+            if (!claims && !type.Wrappers.Contains("QUESTION")) continue;
             if (IsStory(t.ResolvedObjectId))
             {
                 // "Did Rex eat?" — the verb relation points at its own story: ask for the event instead
@@ -275,8 +299,11 @@ public class QuestionAnswerer : IQuestionAnswerer
             // and dimension, so "how huge" (huge, and VERY big) asks once.
             if (core == "DESCRIPTOR" && t.Metadata.GetValueOrDefault("wh") == "how" && Lexicon.DimensionOf(t.Object) is { } asked)
                 to = new Term($"how:{from.Id}:{asked}", true, asked, asked, "how");
-            goals.Add(new RelationGoal { Core = core, Operators = type.Wrappers.Where(w => w != "QUESTION").ToList(), From = from, To = to });
+            goals.Add(new RelationGoal { Core = core, Operators = Asked(type.Wrappers), From = from, To = to });
         }
+
+        // A question asks whether its facts hold; a statement asserts them, so its operators are part of what is checked
+        List<string> Asked(IEnumerable<string> operators) => claims ? operators.ToList() : operators.Where(o => o != "QUESTION").ToList();
 
         foreach (var storyId in storyIds)
         {
@@ -285,7 +312,7 @@ public class QuestionAnswerer : IQuestionAnswerer
             goals.Add(new StoryGoal
             {
                 Event = story.Event,
-                Operators = story.Operators.Where(o => o != "QUESTION").ToList(),
+                Operators = Asked(story.Operators),
                 Roles = triples
                     .Where(t => t.ResolvedSubjectId == storyId && StoryRoles.Contains(t.Type) && t.Provenance.ScriptId == "story_instance")
                     .Select(t => (t.Type, TermFor(t.ResolvedObjectId, t.Object)))
@@ -483,6 +510,7 @@ public class QuestionAnswerer : IQuestionAnswerer
 
             var solutions = new List<Solution>();
             await SolveAsync(Order(goals), 0, new Dictionary<string, string>(StringComparer.Ordinal), new List<(Goal, Outcome)>(), solutions);
+            solutions = await ScopeQuantitiesAsync(solutions);
             answer.Context = await RenderAsync(solutions.SelectMany(s => s.Outcomes).SelectMany(o => o.Outcome.Context));
 
             if (answer.WhWord == null) await AnswerYesNoAsync(answer, goals, solutions);
@@ -494,9 +522,77 @@ public class QuestionAnswerer : IQuestionAnswerer
 
         private async Task AnswerYesNoAsync(Answer answer, List<Goal> goals, List<Solution> solutions)
         {
+            var best = Best(goals, solutions);
+            answer.Verdict = best?.Verdict ?? Verdicts.Unknown;
+            answer.Confidence = best?.Confidence ?? 0;
+            answer.Evidence = best == null ? new List<AnswerEvidence>() : await RenderAsync(best.Deciding.SelectMany(o => o.Claims).SelectMany(c => c.Proofs));
+            answer.Text = Line(answer.Verdict, answer.Evidence, answer.Context);
+        }
+
+        /// <summary>
+        /// A statement, checked: its facts are goals exactly as "is it so?" would set them, so a claim is supported or
+        /// contradicted by the same evidence and inference that would answer the question.
+        /// </summary>
+        public async Task<SentenceCheck> CheckAsync(SentenceReading sentence)
+        {
+            var check = new SentenceCheck { Sentence = sentence.Text, SentenceId = sentence.SentenceId };
+            var goals = BuildGoals(sentence.Result, claims: true);
+            if (goals.Count == 0)
+            {
+                check.Text = "Nothing to check.";
+                return check;
+            }
+
+            var solutions = new List<Solution>();
+            await SolveAsync(Order(goals), 0, new Dictionary<string, string>(StringComparer.Ordinal), new List<(Goal, Outcome)>(), solutions);
+            solutions = await ScopeQuantitiesAsync(solutions);
+            check.Context = await RenderAsync(solutions.SelectMany(s => s.Outcomes).SelectMany(o => o.Outcome.Context));
+
+            var best = Best(goals, solutions);
+            check.Verdict = ClaimVerdict(best?.Verdict ?? Verdicts.Unknown);
+            check.Confidence = best?.Confidence ?? 0;
+            check.Evidence = best == null ? new List<AnswerEvidence>() : await RenderAsync(best.Deciding.SelectMany(o => o.Claims).SelectMany(c => c.Proofs));
+            foreach (var goal in goals)
+            {
+                var outcome = best?.Outcomes.FirstOrDefault(o => o.Goal == goal).Outcome;
+                check.Claims.Add(new ClaimCheck
+                {
+                    Claim = goal.ToString(),
+                    Verdict = outcome?.Polarity switch
+                    {
+                        Polarity.Positive => ClaimVerdicts.Supported,
+                        Polarity.Negative => ClaimVerdicts.Contradicted,
+                        Polarity.Possible => ClaimVerdicts.Possible,
+                        Polarity.Partial => ClaimVerdicts.Partly,
+                        Polarity.Conflicting => ClaimVerdicts.Disputed,
+                        _ => ClaimVerdicts.New
+                    },
+                    Confidence = outcome?.Confidence ?? 0,
+                    Evidence = outcome?.Polarity == null ? new List<AnswerEvidence>() : await RenderAsync(outcome.Claims.SelectMany(c => c.Proofs))
+                });
+            }
+            // A new sentence is new for what it adds: name that, not the parts already known
+            var added = check.Claims.Where(c => c.Verdict == ClaimVerdicts.New).Select(c => c.Claim).ToList();
+            check.Text = check.Verdict == ClaimVerdicts.New ? $"New: {string.Join("; ", added)}" : Line(check.Verdict, check.Evidence, check.Context);
+            return check;
+        }
+
+        private static string ClaimVerdict(string verdict) => verdict switch
+        {
+            Verdicts.Yes => ClaimVerdicts.Supported,
+            Verdicts.No => ClaimVerdicts.Contradicted,
+            Verdicts.Maybe => ClaimVerdicts.Possible,
+            Verdicts.Partly => ClaimVerdicts.Partly,
+            Verdicts.Conflicting => ClaimVerdicts.Disputed,
+            _ => ClaimVerdicts.New
+        };
+
+        /// <summary>The solution that best answers "is it so?": best verdict, then surest, then read rather than inferred.</summary>
+        private static Solution? Best(List<Goal> goals, List<Solution> solutions)
+        {
             var kinds = goals.SelectMany(g => g.Terms).Where(t => t.Type != null).DistinctBy(t => t.Id)
                 .ToDictionary(t => t.Id, t => t.Type!, StringComparer.Ordinal);
-            var best = solutions
+            return solutions
                 .OrderBy(s => Rank(s.Verdict))
                 .ThenByDescending(s => s.Confidence)
                 .ThenBy(s => s.Inferred)
@@ -504,20 +600,22 @@ public class QuestionAnswerer : IQuestionAnswerer
                 .ThenBy(s => s.Bindings.Count(b => kinds.GetValueOrDefault(b.Key) == b.Value))
                 .ThenBy(s => string.Join("|", s.Bindings.OrderBy(b => b.Key, StringComparer.Ordinal).Select(b => b.Value)), StringComparer.Ordinal)
                 .FirstOrDefault();
+        }
 
-            answer.Verdict = best?.Verdict ?? Verdicts.Unknown;
-            answer.Confidence = best?.Confidence ?? 0;
-            answer.Evidence = best == null ? new List<AnswerEvidence>() : await RenderAsync(best.Deciding.SelectMany(o => o.Claims).SelectMany(c => c.Proofs));
-
-            var verdict = char.ToUpperInvariant(answer.Verdict[0]) + answer.Verdict[1..];
+        /// <summary>"No: IS: {Pingu, penguin}; penguin cannot fly": the verdict and what decided it.</summary>
+        private static string Line(string verdict, List<AnswerEvidence> evidence, List<AnswerEvidence> context)
+        {
+            var word = char.ToUpperInvariant(verdict[0]) + verdict[1..];
             // A story reads as its sentence ("penguin cannot fly"); its role edges are folded into that
-            var lines = answer.Evidence
+            // "IS: {hair, hair}" only types a referent by its own noun: it explains nothing to a reader
+            var lines = evidence
                 .Where(e => !(IsStory(e.FromNodeId) && StoryRoles.Contains(e.Type)))
+                .Where(e => !(e.Type == "IS" && e.Line[(e.Line.IndexOf('{') + 1)..^1].Split(", ") is [var a, var b] && a == b))
                 .Select(e => e.Note ?? e.Line)
                 .ToList();
-            answer.Text = lines.Count > 0 ? $"{verdict}: {string.Join("; ", lines)}"
-                : answer.Context.Count > 0 ? $"{verdict}; only reported: {string.Join("; ", answer.Context.Select(e => e.Line))}"
-                : $"{verdict}.";
+            return lines.Count > 0 ? $"{word}: {string.Join("; ", lines)}"
+                : context.Count > 0 ? $"{word}; only reported: {string.Join("; ", context.Select(e => e.Line))}"
+                : $"{word}.";
         }
 
         private async Task AnswerWhAsync(Answer answer, List<Goal> goals, List<Solution> solutions)
@@ -874,7 +972,8 @@ public class QuestionAnswerer : IQuestionAnswerer
             };
 
         /// <summary>Both ends known: the most specific level of the subject (itself, then its kinds) with evidence decides.</summary>
-        private async Task<Outcome> GroundAsync(RelationGoal goal, string from, string to)
+        /// <param name="inScope">When set, only these edges count (a kind's numbers, scoped to the sentence they came from).</param>
+        private async Task<Outcome> GroundAsync(RelationGoal goal, string from, string to, Func<SemanticEdge, bool>? inScope = null)
         {
             if (goal.IsHierarchy) return await HierarchyAsync(goal, from, to);
 
@@ -887,7 +986,7 @@ public class QuestionAnswerer : IQuestionAnswerer
                 foreach (var edge in await OutAsync(step.Node))
                 {
                     var type = RelationType.Parse(edge.Type);
-                    if (!goal.Matches(type.Core)) continue;
+                    if (!goal.Matches(type.Core) || inScope != null && !inScope(edge)) continue;
                     var target = await TargetAsync(goal, type.Core, edge.ToNodeId, to, generic);
                     if (target == null) continue;
                     var polarity = Classify(type.Wrappers, goal.Operators);
@@ -907,7 +1006,76 @@ public class QuestionAnswerer : IQuestionAnswerer
             {
                 if (Decide(level.Select(c => c.Claim).ToList(), level.Key, context) is { } outcome) return outcome;
             }
-            return Outcome.Unknown(context);
+            return await OtherValueAsync(goal, levels, to, context, inScope) ?? Outcome.Unknown(context);
+        }
+
+        /// <summary>
+        /// Values on one scale exclude each other: hair that is brown is not black, legs that number four do not number
+        /// three. Only read when nothing bears on the asked value itself, from the most specific level that states
+        /// another value outright, and only for a plain or negated goal (brown hair says nothing about what it can be).
+        /// </summary>
+        private async Task<Outcome?> OtherValueAsync(RelationGoal goal, List<Step> levels, string asked, List<Proof> context,
+            Func<SemanticEdge, bool>? inScope)
+        {
+            if (goal.Core is not ("DESCRIPTOR" or "QUANTITY")) return null;
+            var operators = goal.Operators.Where(o => !Neutral.Contains(o)).ToList();
+            if (operators.Any(o => o != "NOT")) return null;
+            // The other value holds, so the asked one does not (and "not black" does)
+            var polarity = operators.Contains("NOT") ? Polarity.Positive : Polarity.Negative;
+            var askedName = await NameAsync(asked);
+            foreach (var step in levels)
+            {
+                var claims = new List<Claim>();
+                foreach (var edge in await OutAsync(step.Node))
+                {
+                    var type = RelationType.Parse(edge.Type);
+                    if (type.Core != goal.Core || edge.ToNodeId == asked || !Asserted(edge) || inScope != null && !inScope(edge)) continue;
+                    if (type.Wrappers.Any(w => !Neutral.Contains(w))) continue;
+                    if (!Excludes(goal.Core, askedName, await NameAsync(edge.ToNodeId))) continue;
+                    claims.Add(new Claim(new Proof(edge, "other-value", polarity), Support(step.Path, "type").ToList(), goal.Core));
+                }
+                if (claims.Count > 0) return new Outcome { Polarity = polarity, Level = step.Distance, Claims = claims, Context = context };
+            }
+            return null;
+        }
+
+        /// <summary>Two values that cannot both hold of one thing: different numbers, or different words on a shared scale.</summary>
+        private static bool Excludes(string core, string asked, string other)
+        {
+            if (core == "QUANTITY") return NumberValue(asked) is { } a && NumberValue(other) is { } b && a != b;
+            if (AdjectiveMeaning(asked) == AdjectiveMeaning(other)) return false;
+            return Lexicon.AdjectiveDimensions(asked).Intersect(Lexicon.AdjectiveDimensions(other)).Any();
+        }
+
+        /// <summary>
+        /// A kind's number belongs to the sentence that gave it: "Dogs have four legs" and "Spiders have eight legs" both
+        /// number the kind leg. So a QUANTITY on a kind that the solution's other goals also mention only counts when it
+        /// was asserted together with what matched them ("Do dogs have eight legs?" is no, not yes).
+        /// </summary>
+        private async Task<List<Solution>> ScopeQuantitiesAsync(List<Solution> solutions)
+        {
+            var scoped = new List<Solution>();
+            foreach (var solution in solutions)
+            {
+                var outcomes = solution.Outcomes.ToList();
+                for (var i = 0; i < outcomes.Count; i++)
+                {
+                    if (outcomes[i].Goal is not RelationGoal { Core: "QUANTITY" } goal) continue;
+                    var from = Bound(goal.From, solution.Bindings);
+                    var to = Bound(goal.To, solution.Bindings);
+                    if (from == null || to == null || !await IsKindAsync(from)) continue;
+                    var others = outcomes.Where((_, j) => j != i).ToList();
+                    if (!others.Any(o => o.Goal.Terms.Any(t => Bound(t, solution.Bindings) == from))) continue;
+                    var anchors = others
+                        .SelectMany(o => o.Outcome.Claims).SelectMany(c => c.Edges)
+                        .Where(e => e.FromNodeId == from || e.ToNodeId == from)
+                        .SelectMany(AssertionKeys)
+                        .ToHashSet(StringComparer.Ordinal);
+                    outcomes[i] = (goal, await GroundAsync(goal, from, to, e => AssertionKeys(e).Any(anchors.Contains)));
+                }
+                scoped.Add(new Solution(solution.Bindings, outcomes));
+            }
+            return scoped;
         }
 
         /// <summary>

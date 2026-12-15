@@ -25,6 +25,9 @@ public class DiscourseContext
     /// <summary>Display name for the speaker node ("I", or the quoted speaker inside direct speech).</summary>
     public string SpeakerName { get; set; } = "I";
 
+    /// <summary>Display name for the addressee node ("you", or who the conversation's other party is).</summary>
+    public string AddresseeName { get; set; } = "you";
+
     public int ReferentCount { get; private set; }
     public int SentenceCount { get; set; }
 
@@ -57,6 +60,7 @@ public class DiscourseContext
         var copy = new DiscourseContext(DiscourseId, SpeakerId, AddresseeId)
         {
             SpeakerName = SpeakerName,
+            AddresseeName = AddresseeName,
             ReferentCount = ReferentCount,
             SentenceCount = SentenceCount,
             PreviousSentenceId = PreviousSentenceId,

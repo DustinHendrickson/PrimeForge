@@ -15,6 +15,7 @@
     <Compile Include="src\Program.cs" />
     <Compile Include="src\Api\ParseController.cs" />
     <Compile Include="src\Api\QueryController.cs" />
+    <Compile Include="src\Api\SidecarController.cs" />
     <Compile Include="src\Answering\IQuestionAnswerer.cs" />
     <Compile Include="src\Answering\QuestionAnswerer.cs" />
     <Compile Include="src\Answering\RelationType.cs" />
@@ -57,6 +58,8 @@
     <Compile Include="src\SemanticCompiler\ISemanticCompiler.cs" />
     <Compile Include="src\SemanticCompiler\SemanticCompiler.cs" />
     <Compile Include="src\SemanticCompiler\SemanticModels.cs" />
+    <Compile Include="src\Sidecar\ISidecarService.cs" />
+    <Compile Include="src\Sidecar\SidecarService.cs" />
     <Compile Include="src\SyntaxParser\ISyntaxParser.cs" />
     <Compile Include="src\SyntaxParser\PosTagger.cs" />
     <Compile Include="src\SyntaxParser\SyntaxParser.cs" />

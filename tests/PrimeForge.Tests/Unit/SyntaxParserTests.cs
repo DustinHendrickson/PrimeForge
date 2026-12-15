@@ -66,6 +66,23 @@ public class SyntaxParserTests
         Assert.Equal(expected, new Tokenizer().Tokenize(text));
     }
 
+    [Theory]
+    [InlineData("What color is Dustin's hair?", "What color is Dustin's hair?")]
+    [InlineData("Pingu can't fly, can he?", "Pingu can't fly, can he?")]
+    [InlineData("I won't go. Can't you?", "I won't go. Can't you?")]
+    [InlineData("Rex isn't next to the car (yet).", "Rex isn't next to the car (yet).")]
+    [InlineData("Pingu cannot fly.", "Pingu can't fly.")]
+    public void Detokenize_GivesTheSentenceBackAsWritten(string text, string expected)
+    {
+        Assert.Equal(expected, Tokenizer.Detokenize(new Tokenizer().Tokenize(text)));
+    }
+
+    [Fact]
+    public void SentenceText_IsReadable()
+    {
+        Assert.Equal("What color is Dustin's hair?", Parser.Parse("What color is Dustin's hair?").Feature("text"));
+    }
+
     [Fact]
     public void VerbFeatures_CaptureTenseAspectVoiceAndModality()
     {

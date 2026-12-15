@@ -72,4 +72,7 @@ public interface IQueryService
 
     /// <summary>Reads a prompt (without storing it), spreads activation from its concepts, and returns the facts worth grounding on.</summary>
     Task<GroundingContext> BuildContextAsync(string text, int maxDepth = 2, double threshold = 0.01, int maxFacts = 25);
+
+    /// <summary>The same, from sentences already read (in a live conversation, so pronouns and "the dog" mean what they meant there).</summary>
+    Task<GroundingContext> BuildContextAsync(IReadOnlyList<SentenceReading> sentences, int maxDepth = 2, double threshold = 0.01, int maxFacts = 25);
 }

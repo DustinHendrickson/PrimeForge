@@ -88,6 +88,10 @@ example sentences with the Prime Story Storage lines they must (`expect`) and mu
 
 - Operators (NOT, MAYBE, CAN, IF, THINK/SAY/WANT content, VERY, SOME/ALL/MANY/FEW, QUESTION) wrap relation types, so
   negated, hypothetical, reported or asked facts are stored apart from plain facts: `THINK(NOT(IS))`.
+- What a noun phrase refers to is taken for granted, not asserted: in "Dustin's hair is not black" or "The big dog is
+  not brown" the NOT reaches the claim only (`HAS: {Dustin, hair}`, `DESCRIPTOR: {dog, big}` stay plain). Scripts that
+  read a relation off a phrase say so with `"presupposed": true`; attributive adjectives always do. A predicate
+  ("Sundance is not a great dog") or something introduced under the operator ("does not have brown hair") stays denied.
 - Prime molecules (WALK, RUN, DRINK, EAT, CUT, GIVE, TAKE, COME) live in the same file under `molecules`.
 - `dotnet test` runs every example through the full pipeline and fails if any prime lacks a script with an example.
 
@@ -96,7 +100,9 @@ example sentences with the Prime Story Storage lines they must (`expect`) and mu
 - `POST /api/parse` — read text into the graph: `{ "sentence", "sourceId", "role": "user|llm|document|system", "conversationId" }`.
   Role sets default source reliability (an LLM restating itself is weak evidence); a conversation id keeps referents and pronouns across messages.
 - `POST /api/parse/preview` — same pipeline, nothing written: syntax tree, RG Tree, Prime Story Storage.
+- `POST /api/sidecar/user`, `POST /api/sidecar/model` — the LLM sidecar loop, one turn at a time (see below).
 - `POST /api/query/ask` — answer questions from what has been read (see below).
+- `POST /api/query/check` — check statements against what has been read, writing nothing (see below).
 - `POST /api/query/context` — grounding context for an LLM prompt: activated concepts and facts with confidence, strength and sources.
 - `GET /api/query/about/{name}`, `associations/{name}`, `suspect`, `activate`, `POST /api/query/feedback`.
 
@@ -140,6 +146,52 @@ Can Tweety fly?  → yes (0.49)  Yes: IS: {Tweety, bird}; bird can fly
 - `confidence` is how far the deciding edges hold together: edges from one sentence count once; separate sentences multiply.
 - With a `conversationId`, "it", "the dog" and "Dustin's dog" mean what they meant in that conversation; the
   conversation itself is not changed. `reinforce: true` records a SuccessfulUse on the deciding edges (Strength only).
+- Values on one scale exclude each other: brown hair is not black, four legs are not three. Read only when nothing
+  bears on the asked value itself (so a red and white flag is still white), labelled `other-value`.
+- A kind's number belongs to the sentence that gave it: "Dogs have four legs" and "Spiders have eight legs" both number
+  the kind `leg`, so "Do dogs have eight legs?" is no.
+
+## Checking Statements
+
+`POST /api/query/check` with `{ "text", "conversationId" }` checks each statement as the yes/no question about it would
+be answered, writing nothing. Each fact the sentence asserts is a claim; the sentence takes the worst verdict among them:
+
+```
+Dustin has brown hair. Penguins cannot fly. Pingu is a penguin.
+
+Dustin has black hair.  → contradicted  DESCRIPTOR: {hair, brown}
+Pingu can fly.          → contradicted  IS: {Pingu, penguin}; penguin cannot fly
+Pingu is a bird.        → new           IS: {Pingu, bird}
+```
+
+Verdicts: `supported`, `contradicted`, `possible`, `partly`, `disputed`, `new` (nothing read bears on it), `empty`
+(nothing to check). For an LLM's statement, `contradicted` is a likely hallucination.
+
+## The Sidecar Loop
+
+PrimeForge sits beside an LLM and reads both sides of a conversation, in order:
+
+1. `POST /api/sidecar/user` `{ "conversationId", "sourceId": "dustin", "text" }` before calling the model. Statements are
+   checked, then remembered (the user is a primary source; conflicts are remembered and reported). Questions are
+   answered from memory, including what the message said before them. `grounding` is a block for the prompt: answers,
+   conflicts, and the facts the message calls to mind. Facts the message itself just stated are left out.
+2. `POST /api/sidecar/model` `{ "conversationId", "text" }` with the reply. Each statement is checked before anything is
+   written:
+   - **contradicted** → held back, never remembered (`writeContradicted: true` keeps it at the model's reliability);
+   - **supported** → an echo, not a second witness: the facts it used gain Strength, Confidence does not move;
+   - **new** → remembered as the model's, at LLM reliability (0.2 by default).
+
+   `grounding` lists what memory contradicts, to show next to the reply or send back for a correction.
+
+```
+user:  I have a dog named Rex. My hair is black. Dogs have four legs.
+model: Rex is a dog. Your hair is brown. Rex has three legs. Rex likes bones.
+       echoed · held back (DESCRIPTOR: {hair, black}) · held back (QUANTITY: {leg, four}) · remembered (0.20)
+user:  What color is my hair? Does Rex like bones?
+       → black (0.63) · Yes: FEEL(GOOD): {Rex, bone} (0.20)
+```
+
+The sidecar remembers who the two sides are, so the model's "you" is the user and the user's "I" is their `sourceId`.
 
 ## Milestones
 

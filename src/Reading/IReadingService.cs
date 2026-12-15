@@ -11,6 +11,15 @@ public interface IReadingService
 
     /// <summary>Compiles text and writes it to the graph as assertions from the request's source.</summary>
     Task<ReadResult> ReadAsync(ReadRequest request);
+
+    /// <summary>
+    /// The live discourse of a conversation (created on first use), with "I" and "you" set for the next text. Compiling
+    /// in it moves the conversation on; for a look that changes nothing, compile in its Snapshot().
+    /// </summary>
+    DiscourseContext Conversation(string? conversationId, string speakerId, string? addresseeId = null);
+
+    /// <summary>Writes one compiled sentence to the graph as assertions from the source (what ReadAsync does per sentence).</summary>
+    Task<SemanticResultReinforcement> WriteAsync(SentenceReading sentence, string sourceId, double reliability);
 }
 
 public class ReadRequest

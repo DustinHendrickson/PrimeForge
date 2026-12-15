@@ -24,6 +24,7 @@ builder.Services.AddSingleton<IGroundingPayloadBuilder, GroundingPayloadBuilder>
 builder.Services.AddSingleton<DiscourseStore>();
 builder.Services.AddSingleton<IReadingService, ReadingService>();
 builder.Services.AddSingleton<IQuestionAnswerer, QuestionAnswerer>();
+builder.Services.AddSingleton<ISidecarService, SidecarService>();
 
 // Hebbian reinforcement
 builder.Services.AddSingleton<ReinforcementConfig>();

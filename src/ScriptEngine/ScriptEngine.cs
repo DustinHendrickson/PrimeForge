@@ -32,7 +32,9 @@ public class ScriptEngine : IScriptEngine
 
     // ======================================================================================
 
-    private sealed record AdjectiveRef(string Lemma, string Text, List<string> Intensifiers, string? Degree, List<RgNoun> Owners, RgNoun? Than, string? Wh = null);
+    /// <param name="Phrase">The noun an attributive adjective sits in ("the big dog"); null for a predicate adjective ("is big").</param>
+    private sealed record AdjectiveRef(string Lemma, string Text, List<string> Intensifiers, string? Degree, List<RgNoun> Owners, RgNoun? Than, string? Wh = null,
+        RgNoun? Phrase = null);
 
     private sealed record RefNode(string Id, string Name, EdgeScope Scope, RgNoun? Noun = null, AdjectiveRef? Adjective = null, string? Prep = null);
 
@@ -287,7 +289,7 @@ public class ScriptEngine : IScriptEngine
                     : new List<RgNoun> { noun };
                 foreach (var modifier in noun.Modifiers.Where(m => m.Type == "adjective"))
                     clause.Adjectives.Add(new AdjectiveRef(modifier.Lemma.Length > 0 ? modifier.Lemma : modifier.Text.ToLowerInvariant(), modifier.Text,
-                        modifier.Intensifiers, modifier.Degree, adjectiveOwners, null));
+                        modifier.Intensifiers, modifier.Degree, adjectiveOwners, null, Phrase: noun));
             }
         }
 
@@ -372,7 +374,8 @@ public class ScriptEngine : IScriptEngine
                 case "negative_noun":
                     return Matched(NounsIn(c.Role, clause).Where(n => n.Negative), match.Nouns);
                 case "possessor":
-                    return Matched(NounsIn(c.Role, clause).Where(n => n.Possessor != null), match.Nouns);
+                    // Value: the possessed noun's class (body_part: "Dustin's hair")
+                    return Matched(NounsIn(c.Role, clause).Where(n => n.Possessor != null && (c.Value == null || Lexicon.InNounClass(n.Lemma, c.Value))), match.Nouns);
                 case "appositive":
                     return Matched(NounsIn(c.Role, clause).Where(n => n.Appositive != null), match.Nouns);
                 case "possessive_complement":
@@ -487,7 +490,8 @@ public class ScriptEngine : IScriptEngine
                 var type = Placeholders(action.CreateRelation!, clause, match, from, to);
                 // Lexical facts and story-anchored edges (links, time, place) are not wrapped: the story records its own operators
                 var unwrapped = match.Script.Lexical || IsStory(from);
-                var wrappers = unwrapped ? new List<string>() : clause.ClauseOperators.Concat(FromOperators(clause, from)).ToList();
+                var wrappers = unwrapped ? new List<string>()
+                    : OperatorsFor(clause, match.Script.Presupposed, PhraseOf(from, to)).Concat(FromOperators(clause, from)).ToList();
                 if (to.Adjective != null && !unwrapped) wrappers.AddRange(IntensifierOperators(clause, to.Adjective));
                 if (action.Wrap != null) wrappers.Add(action.Wrap);
                 Emit(clause, Compose(wrappers, type), from, to, match.Script.ScriptId, match.Script.PrimeType, actionIndex, wrappers, from.Noun?.NodeId,
@@ -527,7 +531,7 @@ public class ScriptEngine : IScriptEngine
 
                 if (desc.StartsWith('#'))
                 {
-                    EmitDescriptor(clause, match, action, actionIndex, thing, desc[1..], Array.Empty<string>(), null, null);
+                    EmitDescriptor(clause, match, action, actionIndex, thing, desc[1..], Array.Empty<string>(), null, null, null);
                     continue;
                 }
                 foreach (var adjective in adjectives.ToList())
@@ -540,15 +544,17 @@ public class ScriptEngine : IScriptEngine
                         lemma = prime.Prime;
                         intensity = prime.Intensity;
                     }
-                    EmitDescriptor(clause, match, action, actionIndex, thing, lemma, IntensifierOperators(clause, adjective), intensity, adjective.Wh);
+                    EmitDescriptor(clause, match, action, actionIndex, thing, lemma, IntensifierOperators(clause, adjective), intensity, adjective.Wh,
+                        adjective.Phrase);
                 }
             }
         }
 
+        /// <param name="phrase">The noun an attributive adjective sits in ("the big dog"): if it refers, the description is taken for granted.</param>
         private void EmitDescriptor(Clause clause, Match match, Action action, int actionIndex, RefNode thing, string adjective,
-            IEnumerable<string> intensifierWrappers, string? intensity, string? wh)
+            IEnumerable<string> intensifierWrappers, string? intensity, string? wh, RgNoun? phrase)
         {
-            var wrappers = clause.ClauseOperators.Concat(FromOperators(clause, thing)).Concat(intensifierWrappers).ToList();
+            var wrappers = OperatorsFor(clause, presupposed: true, phrase).Concat(FromOperators(clause, thing)).Concat(intensifierWrappers).ToList();
             if (intensity != null) wrappers.Add(intensity);
             if (action.Wrap != null) wrappers.Add(action.Wrap);
             // "How big is Rex?": the adjective only names the dimension asked about
@@ -567,6 +573,37 @@ public class ScriptEngine : IScriptEngine
         private static IEnumerable<string> FromOperators(Clause clause, RefNode from) =>
             clause.FromOperators.TryGetValue(from.Id, out var ops) ? ops : Enumerable.Empty<string>();
 
+        /// <summary>What a presupposition escapes: the clause denies, doubts or allows its own claim, not what its phrases refer to.</summary>
+        private static readonly HashSet<string> PresuppositionEscapes = new(StringComparer.Ordinal) { "NOT", "MAYBE", "CAN" };
+
+        /// <summary>
+        /// The clause operators that reach a relation read off <paramref name="phrase"/>. A presupposed relation (a flagged
+        /// script's, or any attributive adjective's) escapes negation and modality when the phrase refers ("the big dog", "Dustin's hair"); in the predicate
+        /// ("Sundance is not a great dog") or introduced under the operator ("does not have brown hair") it is the claim.
+        /// </summary>
+        private static IEnumerable<string> OperatorsFor(Clause clause, bool presupposed, RgNoun? phrase)
+        {
+            var referring = phrase != null && (phrase.Definite || phrase.Demonstrative || phrase.Possessor != null || phrase.IsProperNoun || phrase.IsPronoun);
+            return presupposed && referring && !clause.Tree.Complements.Contains(phrase!)
+                ? clause.ClauseOperators.Where(o => !PresuppositionEscapes.Contains(o))
+                : clause.ClauseOperators;
+        }
+
+        /// <summary>
+        /// The noun phrase a paired relation was read from, whichever way the relation points: the possessed noun of X's Y,
+        /// the head of Y of X; else none.
+        /// </summary>
+        private static RgNoun? PhraseOf(RefNode from, RefNode to)
+        {
+            foreach (var (a, b) in new[] { (from.Noun, to.Noun), (to.Noun, from.Noun) })
+            {
+                if (a == null || b == null) continue;
+                if (b.Possessor == a) return b;
+                if (b.Prepositions.Any(p => p.Object == a)) return b;
+            }
+            return null;
+        }
+
         /// <summary>Paired references (possessor→possessed, of_head→of_object, subject→than, first_subject→other_subjects).</summary>
         private List<(RefNode, RefNode)>? PairRefs(string? from, string? to, Clause clause, Match match)
         {
@@ -574,7 +611,7 @@ public class ScriptEngine : IScriptEngine
             switch (from, to)
             {
                 case ("possessor", "possessed") or ("possessed", "possessor"):
-                    foreach (var (noun, _, _) in clause.Nouns.Where(n => n.Noun.Possessor != null))
+                    foreach (var (noun, _, _) in clause.Nouns.Where(n => n.Noun.Possessor != null && (match.Nouns.Count == 0 || match.Nouns.Contains(n.Noun))))
                     {
                         var possessed = Node(clause, noun);
                         var possessor = Node(clause, noun.Possessor!);

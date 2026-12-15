@@ -22,6 +22,8 @@ public class TestGraph
         Reading = new ReadingService(new Normalizer(), new SyntaxParser(new Tokenizer()), new RgTreeBuilder(), Compiler, Service,
             Discourses, Config);
         Answerer = new QuestionAnswerer(Reading, Discourses, Repository, Service, Clock);
+        Query = new QueryService(Repository, Activation, Service, Reading, Engine);
+        Sidecar = new SidecarService(Reading, Answerer, Query, Service, Config, Clock);
     }
 
     public ReinforcementConfig Config { get; }
@@ -35,6 +37,8 @@ public class TestGraph
     public ReadingService Reading { get; }
     public DiscourseStore Discourses { get; }
     public QuestionAnswerer Answerer { get; }
+    public QueryService Query { get; }
+    public SidecarService Sidecar { get; }
 
     /// <summary>Reads text into the graph as one conversation ("t"), so referents carry across calls.</summary>
     public Task<ReadResult> Say(string text, string sourceId = "alice", double? reliability = null, string role = "user") =>

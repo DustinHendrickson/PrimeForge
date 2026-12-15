@@ -84,7 +84,7 @@ public class ReferentResolver
         if (noun.Deixis == "speaker")
             return new ResolvedNode { Id = _context.SpeakerId, Name = _context.SpeakerName, Lemma = "I", Scope = EdgeScope.Instance, Resolution = "deixis:speaker" };
         if (noun.Deixis == "addressee")
-            return new ResolvedNode { Id = _context.AddresseeId, Name = "you", Lemma = "you", Scope = EdgeScope.Instance, Resolution = "deixis:addressee" };
+            return new ResolvedNode { Id = _context.AddresseeId, Name = _context.AddresseeName, Lemma = "you", Scope = EdgeScope.Instance, Resolution = "deixis:addressee" };
 
         if (noun.PrimeConcept != null)
             return Typical(noun.PrimeConcept, "prime-concept");

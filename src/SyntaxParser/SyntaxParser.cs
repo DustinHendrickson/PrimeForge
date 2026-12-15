@@ -74,7 +74,7 @@ public class SyntaxParser : ISyntaxParser
             : ParseClause(tokens, "root", inheritedSubject: null, imperative: mood == "imperative");
 
         root.Features["mood"] = mood;
-        root.Features["text"] = string.Join(' ', words);
+        root.Features["text"] = Tokenizer.Detokenize(words);
         if (whWord != null) root.Features["wh"] = whWord;
         return root;
     }

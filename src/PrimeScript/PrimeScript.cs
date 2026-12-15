@@ -26,6 +26,15 @@ public class PrimeScript
     /// </summary>
     public bool Lexical { get; set; }
 
+    /// <summary>
+    /// The relation is read off a noun phrase ("Dustin's hair", "the big dog", "the leg of the dog"). When that phrase
+    /// refers (definite, possessed, named; not the predicate), the relation is taken for granted rather than asserted:
+    /// the clause's NOT, MAYBE and CAN do not reach it ("Dustin's hair is not black" still says Dustin has hair).
+    /// Questions, reports and hypotheticals still wrap it. Descriptors need no flag: an adjective inside a referring
+    /// phrase ("the big dog") is always taken for granted.
+    /// </summary>
+    public bool Presupposed { get; set; }
+
     public List<Condition> Conditions { get; set; } = new();
     public List<Action> Actions { get; set; } = new();
 

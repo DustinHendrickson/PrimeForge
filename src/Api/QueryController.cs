@@ -27,6 +27,14 @@ public class QueryController : ControllerBase
         return Ok(await _answerer.AskAsync(request));
     }
 
+    /// <summary>Checks statements against the graph without writing them: supported, contradicted, new (and why).</summary>
+    [HttpPost("check")]
+    public async Task<IActionResult> Check([FromBody] CheckRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.Text)) return BadRequest("text is required");
+        return Ok(await _answerer.CheckAsync(request));
+    }
+
     [HttpGet("has/{personName}")]
     public async Task<IActionResult> GetHas(string personName)
     {

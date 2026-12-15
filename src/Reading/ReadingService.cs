@@ -58,19 +58,29 @@ public class ReadingService : IReadingService
 
     public async Task<ReadResult> ReadAsync(ReadRequest request)
     {
-        // A conversation id at the API boundary is the only source of non-determinism; everything below is a pure function of it
-        var discourse = _discourses.GetOrCreate(request.ConversationId ?? Guid.NewGuid().ToString("N")[..12]);
-        discourse.SpeakerId = request.SpeakerId ?? request.SourceId;
-        if (request.AddresseeId != null) discourse.AddresseeId = request.AddresseeId;
-
+        var discourse = Conversation(request.ConversationId, request.SpeakerId ?? request.SourceId, request.AddresseeId);
         var result = Compile(request.Text, discourse);
         var reliability = request.Reliability ?? _config.ReliabilityFor(request.Role);
         foreach (var sentence in result.Sentences)
         {
-            var outcome = await _graph.ApplySemanticResultAsync(sentence.Result, request.SourceId, sentence.Text, reliability);
+            var outcome = await WriteAsync(sentence, request.SourceId, reliability);
             result.AssertedEdgeIds.AddRange(outcome.Asserted.Select(a => a.Edge.Id));
             result.CoOccurredEdgeIds.AddRange(outcome.CoOccurred.Select(a => a.Edge.Id));
         }
         return result;
     }
+
+    public DiscourseContext Conversation(string? conversationId, string speakerId, string? addresseeId = null)
+    {
+        // A conversation id at the API boundary is the only source of non-determinism; everything below is a pure function of it
+        var discourse = _discourses.GetOrCreate(conversationId ?? Guid.NewGuid().ToString("N")[..12]);
+        discourse.SpeakerId = speakerId;
+        if (addresseeId != null) discourse.AddresseeId = addresseeId;
+        // A caller that names the parties sets these after; nobody inherits the last caller's names
+        (discourse.SpeakerName, discourse.AddresseeName) = ("I", "you");
+        return discourse;
+    }
+
+    public Task<SemanticResultReinforcement> WriteAsync(SentenceReading sentence, string sourceId, double reliability) =>
+        _graph.ApplySemanticResultAsync(sentence.Result, sourceId, sentence.Text, reliability);
 }
