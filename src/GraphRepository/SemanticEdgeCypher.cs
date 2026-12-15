@@ -145,6 +145,14 @@ RETURN r, a.id AS fromId, b.id AS toId, b.id AS otherId, true AS outgoing, activ
 ORDER BY activation - r.confidence DESC, r.id
 LIMIT $limit";
 
+    /// <summary>Every edge, most recently used first (browsing memory).</summary>
+    public static readonly string RecentFacts = $@"
+MATCH (a:Concept)-[r]->(b:Concept)
+WITH r, a, b ORDER BY r.lastAccessedAtMs DESC, r.id LIMIT $limit
+{WithActivation("r, a, b")}
+RETURN r, a.id AS fromId, b.id AS toId, b.id AS otherId, true AS outgoing, activation
+ORDER BY r.lastAccessedAtMs DESC, r.id";
+
     public static readonly string EdgesForNode = @"
 MATCH (c:Concept {id: $nodeId})-[r]-(:Concept)
 RETURN r, startNode(r).id AS fromId, endNode(r).id AS toId

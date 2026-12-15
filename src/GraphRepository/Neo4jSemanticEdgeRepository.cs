@@ -123,6 +123,13 @@ public class Neo4jSemanticEdgeRepository : ISemanticEdgeRepository
         return (await ReadAsync(SemanticEdgeCypher.HighStrengthLowConfidence, parameters)).Select(ToFact).ToList();
     }
 
+    public async Task<IReadOnlyList<EdgeFact>> GetRecentFactsAsync(int limit)
+    {
+        var parameters = StrengthParameters();
+        parameters["limit"] = limit;
+        return (await ReadAsync(SemanticEdgeCypher.RecentFacts, parameters)).Select(ToFact).ToList();
+    }
+
     private Dictionary<string, object> StrengthParameters() => new()
     {
         ["nowMs"] = ToMs(_clock.UtcNow),

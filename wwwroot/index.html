@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PrimeForge</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231d2bd8'/%3E%3Cpath d='M9 22 16 9l7 13z' fill='none' stroke='white' stroke-width='2.2' stroke-linejoin='round'/%3E%3Ccircle cx='16' cy='9' r='3' fill='white'/%3E%3Ccircle cx='9' cy='22' r='3' fill='white'/%3E%3Ccircle cx='23' cy='22' r='3' fill='white'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <header class="bar">
+    <div class="brand">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="currentColor"/><path d="M9 22 16 9l7 13z" fill="none" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/><circle cx="16" cy="9" r="3" fill="#fff"/><circle cx="9" cy="22" r="3" fill="#fff"/><circle cx="23" cy="22" r="3" fill="#fff"/></svg>
+      <span>PrimeForge</span>
+    </div>
+    <button id="mode" class="mode" type="button" title="Choose who replies">
+      <span class="dot" aria-hidden="true"></span><span id="mode-label">PrimeForge only</span>
+    </button>
+    <nav class="actions">
+      <a href="/swagger" target="_blank" rel="noopener">API</a>
+      <button id="reset" type="button">Start over</button>
+      <button id="settings-open" type="button">Settings</button>
+      <button id="memory-toggle" class="memory-toggle" type="button" aria-controls="memory" aria-expanded="false">Memory <span id="memory-badge" class="count-badge">0</span></button>
+    </nav>
+  </header>
+
+  <main class="layout">
+    <section class="chat" aria-label="Conversation">
+      <div id="log" class="log" aria-live="polite">
+        <section class="intro" aria-labelledby="intro-title">
+          <h1 id="intro-title">Teach it. Ask it. Try to fool it.</h1>
+          <p>PrimeForge turns each sentence into facts and keeps each fact with its source and a confidence score. It answers questions from those facts and shows how it got the answer. It also checks what a language model says against them.</p>
+          <ol class="steps">
+            <li>
+              <h2><span>1</span>Teach it a few facts</h2>
+              <button class="chip" type="button" data-say="Birds can fly. Penguins are birds. Penguins cannot fly. Pingu is a penguin." data-as="user">Birds can fly. Penguins are birds. Penguins cannot fly. Pingu is a penguin.</button>
+            </li>
+            <li>
+              <h2><span>2</span>Ask about something you never stated</h2>
+              <div class="chips">
+                <button class="chip" type="button" data-say="Can Pingu fly?" data-as="user">Can Pingu fly?</button>
+                <button class="chip" type="button" data-say="Is Pingu a bird?" data-as="user">Is Pingu a bird?</button>
+                <button class="chip" type="button" data-say="What is Pingu?" data-as="user">What is Pingu?</button>
+              </div>
+            </li>
+            <li>
+              <h2><span>3</span>Have an LLM get it wrong</h2>
+              <button class="chip chip-llm" type="button" data-say="Pingu can fly. Pingu has a red hat." data-as="llm"><b>As the LLM:</b> Pingu can fly. Pingu has a red hat.</button>
+            </li>
+          </ol>
+          <p class="hint">To chat with a real model, connect Claude or a local Ollama model in <button class="link" type="button" data-open-settings>Settings</button>. PrimeForge adds what it remembers to each prompt and checks each reply.</p>
+        </section>
+      </div>
+
+      <form id="composer" class="composer" autocomplete="off">
+        <div class="speaker" role="group" aria-label="Who is speaking">
+          <button type="button" data-speaker="user" aria-pressed="true">You</button>
+          <button type="button" data-speaker="llm" aria-pressed="false" title="Type what a language model might say: PrimeForge checks it before remembering anything">As the LLM</button>
+        </div>
+        <div class="field">
+          <textarea id="text" rows="1" placeholder="Tell PrimeForge something, or ask a question" aria-label="Message"></textarea>
+          <button id="send" class="send" type="submit">Send</button>
+        </div>
+      </form>
+    </section>
+
+    <aside id="memory" class="memory" aria-labelledby="memory-title">
+      <div class="memory-head">
+        <h2 id="memory-title">Memory</h2>
+        <span id="memory-count" class="memory-count"></span>
+        <button id="memory-close" class="memory-close" type="button" aria-label="Close memory">&times;</button>
+      </div>
+      <div class="memory-tools">
+        <input id="memory-filter" type="search" placeholder="Filter facts" aria-label="Filter facts">
+        <label class="check"><input id="memory-background" type="checkbox"> Show background knowledge</label>
+      </div>
+      <ol id="facts" class="facts"></ol>
+      <p class="legend"><span><span class="key strong"></span>Trusted enough to decide answers</span><span><span class="key weak"></span>Weak: only an LLM said it</span></p>
+    </aside>
+  </main>
+
+  <dialog id="settings" class="settings" aria-labelledby="settings-title">
+    <form id="settings-form" method="dialog">
+      <h2 id="settings-title">Who replies?</h2>
+      <div class="choices">
+        <label class="choice"><input type="radio" name="provider" value="none"><span><b>PrimeForge only</b>Works offline. PrimeForge answers from memory. Type “As the LLM” to test its checking.</span></label>
+        <label class="choice"><input type="radio" name="provider" value="claude"><span><b>Claude</b>Through the Anthropic API. PrimeForge adds what it remembers to each prompt and checks each reply.</span></label>
+        <label class="choice"><input type="radio" name="provider" value="ollama"><span><b>Ollama</b>A model running on this computer. Same loop, nothing leaves your machine.</span></label>
+      </div>
+
+      <fieldset id="claude-fields" class="provider-fields">
+        <legend>Claude</legend>
+        <label>Model <select id="claude-model"></select></label>
+        <label>API key <input id="claude-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-…"></label>
+        <p id="claude-key-status" class="note"></p>
+        <button id="claude-key-forget" class="link" type="button" hidden>Forget the pasted key</button>
+        <p class="note">A pasted key stays in this PrimeForge process’s memory and goes only to the Anthropic API. It is forgotten when you close PrimeForge.</p>
+      </fieldset>
+
+      <fieldset id="ollama-fields" class="provider-fields">
+        <legend>Ollama</legend>
+        <label>Server <input id="ollama-url" type="url" spellcheck="false"></label>
+        <label>Model <input id="ollama-model" list="ollama-models" spellcheck="false"></label>
+        <datalist id="ollama-models"></datalist>
+        <p id="ollama-status" class="note"></p>
+      </fieldset>
+
+      <p id="settings-error" class="error-text" role="alert"></p>
+      <menu>
+        <button value="cancel" formnovalidate type="submit">Cancel</button>
+        <button id="settings-save" class="primary" value="save" type="submit">Save</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>

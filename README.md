@@ -11,6 +11,30 @@ This system provides:
 - Graph persistence in Neo4j with full provenance tracking
 - Query APIs for semantic facts and grounding payloads
 
+## Try It: the Demo App
+
+Download `PrimeForge-<version>-win-x64.zip` from the [releases page](https://github.com/DustinHendrickson/PrimeForge/releases),
+unzip it, and double-click `PrimeForge.exe`. Nothing else needs installing. A console window opens and your browser
+shows a chat at http://localhost:5288:
+
+- **Teach it** facts in plain sentences, **ask** questions it can only answer by inference, and watch the **Memory**
+  panel list every fact with its sources and confidence.
+- **Fool it**: switch the speaker to *As the LLM* and type `Pingu can fly.` PrimeForge holds the claim back, because
+  memory says otherwise.
+- **Connect a real model** in *Settings*: Claude (an Anthropic API key, or `ANTHROPIC_API_KEY` in the environment) or
+  a local [Ollama](https://ollama.com) model. Each prompt carries PrimeForge's grounding, and each reply is checked
+  sentence by sentence before anything is remembered.
+
+The build is not code-signed, so Windows may warn about an unknown publisher (*More info* → *Run anyway*). Memory
+lives in the process: closing the window forgets everything.
+
+To build it yourself (any [runtime identifier](https://learn.microsoft.com/dotnet/core/rid-catalog), e.g. `linux-x64`):
+```
+./scripts/publish-demo.ps1 -Runtime win-x64
+```
+This writes `artifacts/PrimeForge-<version>-<runtime>.zip`. The demo switch is compiled in, so the app defaults to an
+in-memory graph, answers only on localhost, and opens the browser (`--PrimeForge:OpenBrowser=false` stops that).
+
 ## Architecture
 
 The system consists of the following modules:
@@ -40,7 +64,9 @@ The system consists of the following modules:
 - .NET 8.0
 - Neo4j.Driver 5.14.0
 - Newtonsoft.Json 13.0.3
-- System.Text.Json 7.0.2
+- System.Text.Json 10.0.16
+- Anthropic 13.21.0 (the demo chat's Claude client)
+- Microsoft.Extensions.FileProviders.Embedded 8.0.11 (the web interface, embedded in the assembly)
 - Stanford.NLP.NET 4.0.0
 - xUnit 2.4.2 (for testing)
 - TestContainers 3.4.0 (for integration tests)
@@ -56,6 +82,10 @@ Without a database, keep the graph in process (nothing persists between runs):
 ```
 PrimeForge__GraphStore=memory dotnet run --project PrimeForge.csproj
 ```
+
+The web interface (the demo chat) is served at the root, e.g. http://localhost:5000/. Its API: `POST /api/chat`
+`{ conversationId, text, speaker: "user" | "llm" }`, `GET|POST /api/chat/settings`, `GET /api/memory`,
+`POST /api/memory/reset` (in-memory graph only).
 
 Send a POST request to `/api/parse` with a sentence to process it.
 
