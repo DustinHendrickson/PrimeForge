@@ -16,6 +16,8 @@ namespace PrimeForge;
 ///   - containment: in the garden, and the garden is in the city → in the city.
 /// Operators decide polarity: NOT answers no, MAYBE maybe, SOME / MANY / FEW partly; THINK / SAY / IF / WANT /
 /// QUESTION are someone's report or a hypothesis, shown as context but never deciding.
+/// Weak evidence (leaning on an edge below ReinforcementConfig.DecidingReliability, such as an LLM restating itself)
+/// is set aside while anything stronger bears on the goal at any level, and returned as context ruled "outweighed".
 /// </summary>
 public class QuestionAnswerer : IQuestionAnswerer
 {
@@ -24,15 +26,17 @@ public class QuestionAnswerer : IQuestionAnswerer
     private readonly ISemanticEdgeRepository _repository;
     private readonly ISemanticGraphService _graph;
     private readonly IClock _clock;
+    private readonly ReinforcementConfig _config;
 
     public QuestionAnswerer(IReadingService reading, DiscourseStore discourses, ISemanticEdgeRepository repository,
-        ISemanticGraphService graph, IClock clock)
+        ISemanticGraphService graph, IClock clock, ReinforcementConfig config)
     {
         _reading = reading;
         _discourses = discourses;
         _repository = repository;
         _graph = graph;
         _clock = clock;
+        _config = config;
     }
 
     public async Task<AskResult> AskAsync(AskRequest request)
@@ -41,7 +45,7 @@ public class QuestionAnswerer : IQuestionAnswerer
         var result = new AskResult();
         foreach (var sentence in _reading.Compile(request.Question, discourse).Sentences.Where(s => s.RgTree.Mood == "interrogative"))
         {
-            var answer = await new Session(_repository).AnswerAsync(sentence);
+            var answer = await new Session(_repository, _config.DecidingReliability).AnswerAsync(sentence);
             if (request.Reinforce) await ReinforceAsync(answer, request.SourceId);
             result.Answers.Add(answer);
         }
@@ -58,9 +62,9 @@ public class QuestionAnswerer : IQuestionAnswerer
         return result;
     }
 
-    public Task<Answer> AnswerAsync(SentenceReading question) => new Session(_repository).AnswerAsync(question);
+    public Task<Answer> AnswerAsync(SentenceReading question) => new Session(_repository, _config.DecidingReliability).AnswerAsync(question);
 
-    public Task<SentenceCheck> CheckAsync(SentenceReading statement) => new Session(_repository).CheckAsync(statement);
+    public Task<SentenceCheck> CheckAsync(SentenceReading statement) => new Session(_repository, _config.DecidingReliability).CheckAsync(statement);
 
     /// <summary>A copy of the conversation to read in: pronouns resolve as they would there, and the conversation is untouched.</summary>
     private DiscourseContext Snapshot(string? conversationId, string? speakerId, string? addresseeId, string fallbackId)
@@ -435,6 +439,27 @@ public class QuestionAnswerer : IQuestionAnswerer
         return new Outcome { Polarity = polarity, Level = level, Claims = chosen, Context = context };
     }
 
+    /// <summary>
+    /// The most specific level with evidence decides, so exceptions beat defaults ("Penguins cannot fly" beats
+    /// "Birds can fly" for Pingu, instance beats kind, kind beats superkind).
+    /// </summary>
+    private static Outcome? MostSpecific(IEnumerable<(int Level, Claim Claim)> claims, List<Proof> context)
+    {
+        foreach (var level in claims.GroupBy(c => c.Level).OrderBy(g => g.Key))
+        {
+            if (Decide(level.Select(c => c.Claim).ToList(), level.Key, context) is { } outcome) return outcome;
+        }
+        return null;
+    }
+
+    /// <summary>Weak claims that went the other way, kept as context so the answer still shows what was set aside.</summary>
+    private static Outcome Outweigh(Outcome outcome, IEnumerable<Claim> weak)
+    {
+        var against = weak.Where(c => c.Proof.Polarity != outcome.Polarity).Select(c => c.Proof with { Rule = "outweighed" }).ToList();
+        if (against.Count == 0) return outcome;
+        return new Outcome { Polarity = outcome.Polarity, Level = outcome.Level, Claims = outcome.Claims, Context = outcome.Context.Concat(against).ToList() };
+    }
+
     private sealed record Solution(Dictionary<string, string> Bindings, List<(Goal Goal, Outcome Outcome)> Outcomes)
     {
         public string Verdict
@@ -495,7 +520,29 @@ public class QuestionAnswerer : IQuestionAnswerer
         /// <summary>The story edge each when / why / where item was read from.</summary>
         private readonly Dictionary<AnswerItem, SemanticEdge> _itemEdges = new(ReferenceEqualityComparer.Instance);
 
-        public Session(ISemanticEdgeRepository repository) => _repository = repository;
+        private readonly double _decidingReliability;
+
+        public Session(ISemanticEdgeRepository repository, double decidingReliability)
+        {
+            _repository = repository;
+            _decidingReliability = decidingReliability;
+        }
+
+        /// <summary>Leans on at least one edge below the deciding reliability: an LLM restating itself, a rumor.</summary>
+        private bool Weak(Claim claim) => claim.Edges.Any(e => e.Confidence < _decidingReliability);
+
+        /// <summary>
+        /// The most specific level decides, among the stronger claims first. Weak claims decide only when no stronger
+        /// claim bears on the goal at any level; when stronger evidence decides, the weak claims it went against are
+        /// returned as context.
+        /// </summary>
+        private Outcome? DecideLevels(IEnumerable<(int Level, Claim Claim)> claims, List<Proof> context)
+        {
+            var all = claims.ToList();
+            var weak = all.Where(c => Weak(c.Claim)).ToList();
+            if (MostSpecific(all.Where(c => !Weak(c.Claim)), context) is { } outcome) return Outweigh(outcome, weak.Select(c => c.Claim));
+            return MostSpecific(weak, context);
+        }
 
         public async Task<Answer> AnswerAsync(SentenceReading sentence)
         {
@@ -1002,11 +1049,14 @@ public class QuestionAnswerer : IQuestionAnswerer
                     claims.Add((level, new Claim(proof, Support(step.Path, "type").Concat(Support(target.Value.Path, target.Value.Rule)).ToList(), type.Core)));
                 }
             }
-            foreach (var level in claims.GroupBy(c => c.Level).OrderBy(g => g.Key))
-            {
-                if (Decide(level.Select(c => c.Claim).ToList(), level.Key, context) is { } outcome) return outcome;
-            }
-            return await OtherValueAsync(goal, levels, to, context, inScope) ?? Outcome.Unknown(context);
+            // Stronger evidence first, about the asked value or another on its scale; weak evidence only when there is none
+            var weak = claims.Where(c => Weak(c.Claim)).ToList();
+            if ((MostSpecific(claims.Where(c => !Weak(c.Claim)), context)
+                 ?? await OtherValueAsync(goal, levels, to, context, inScope, c => !Weak(c))) is { } outcome)
+                return Outweigh(outcome, weak.Select(c => c.Claim));
+            return MostSpecific(weak, context)
+                ?? await OtherValueAsync(goal, levels, to, context, inScope, Weak)
+                ?? Outcome.Unknown(context);
         }
 
         /// <summary>
@@ -1014,8 +1064,9 @@ public class QuestionAnswerer : IQuestionAnswerer
         /// three. Only read when nothing bears on the asked value itself, from the most specific level that states
         /// another value outright, and only for a plain or negated goal (brown hair says nothing about what it can be).
         /// </summary>
+        /// <param name="accept">Which claims may count: the stronger ones, or (when there are none) the weak ones.</param>
         private async Task<Outcome?> OtherValueAsync(RelationGoal goal, List<Step> levels, string asked, List<Proof> context,
-            Func<SemanticEdge, bool>? inScope)
+            Func<SemanticEdge, bool>? inScope, Func<Claim, bool> accept)
         {
             if (goal.Core is not ("DESCRIPTOR" or "QUANTITY")) return null;
             var operators = goal.Operators.Where(o => !Neutral.Contains(o)).ToList();
@@ -1032,7 +1083,8 @@ public class QuestionAnswerer : IQuestionAnswerer
                     if (type.Core != goal.Core || edge.ToNodeId == asked || !Asserted(edge) || inScope != null && !inScope(edge)) continue;
                     if (type.Wrappers.Any(w => !Neutral.Contains(w))) continue;
                     if (!Excludes(goal.Core, askedName, await NameAsync(edge.ToNodeId))) continue;
-                    claims.Add(new Claim(new Proof(edge, "other-value", polarity), Support(step.Path, "type").ToList(), goal.Core));
+                    var claim = new Claim(new Proof(edge, "other-value", polarity), Support(step.Path, "type").ToList(), goal.Core);
+                    if (accept(claim)) claims.Add(claim);
                 }
                 if (claims.Count > 0) return new Outcome { Polarity = polarity, Level = step.Distance, Claims = claims, Context = context };
             }
@@ -1143,23 +1195,19 @@ public class QuestionAnswerer : IQuestionAnswerer
                 }
             }
 
-            foreach (var level in claims.GroupBy(c => c.Level).OrderBy(g => g.Key))
-            {
-                if (Decide(level.Select(c => c.Claim).ToList(), level.Key, context) is { } outcome) return outcome;
-            }
-            return Outcome.Unknown(context);
+            return DecideLevels(claims, context) ?? Outcome.Unknown(context);
         }
 
         /// <summary>Subject known, object unknown: what does Dustin have, what is Sundance, where is Rex.</summary>
         private async Task<List<(Dictionary<string, string>, Outcome)>> ForwardAsync(RelationGoal goal, string from)
         {
             var unknown = goal.To;
-            var found = new SortedDictionary<string, (int Level, List<Claim> Claims)>(StringComparer.Ordinal);
+            // Every level is kept: a weak claim at the most specific level must not hide stronger evidence further up
+            var found = new SortedDictionary<string, List<(int Level, Claim Claim)>>(StringComparer.Ordinal);
             void Add(string candidate, int level, Claim claim)
             {
-                if (found.TryGetValue(candidate, out var entry) && entry.Level < level) return;
-                if (!found.TryGetValue(candidate, out entry) || entry.Level > level) found[candidate] = entry = (level, new List<Claim>());
-                entry.Claims.Add(claim);
+                if (!found.TryGetValue(candidate, out var claims)) found[candidate] = claims = new List<(int Level, Claim Claim)>();
+                claims.Add((level, claim));
             }
 
             if (goal.IsHierarchy)
@@ -1195,9 +1243,9 @@ public class QuestionAnswerer : IQuestionAnswerer
                 // In the garden, and the garden is in the city: also in the city
                 if (goal.IsPlace)
                 {
-                    foreach (var (place, entry) in found.ToList())
+                    foreach (var (place, claims) in found.ToList())
                     {
-                        var claim = entry.Claims.Where(c => c.Proof.Polarity == Polarity.Positive)
+                        var claim = DecideLevels(claims, new List<Proof>())?.Claims.Where(c => c.Proof.Polarity == Polarity.Positive)
                             .OrderBy(c => c.Relation == "BE_SOMEWHERE" ? 1 : 0).FirstOrDefault();
                         if (claim == null) continue;
                         foreach (var container in await ContainersAsync(place))
@@ -1210,11 +1258,11 @@ public class QuestionAnswerer : IQuestionAnswerer
             }
 
             var results = new List<(Dictionary<string, string>, Outcome)>();
-            foreach (var (candidate, entry) in found.OrderBy(f => f.Value.Level))
-            {
-                if (Decide(entry.Claims, entry.Level, new List<Proof>()) is { } outcome)
-                    results.Add((new Dictionary<string, string> { [unknown.Id] = candidate }, outcome));
-            }
+            var decided = found.Select(f => (Candidate: f.Key, Outcome: DecideLevels(f.Value, new List<Proof>())))
+                .Where(d => d.Outcome != null)
+                .OrderBy(d => d.Outcome!.Level);
+            foreach (var (candidate, outcome) in decided)
+                results.Add((new Dictionary<string, string> { [unknown.Id] = candidate }, outcome!));
             // The kind itself: "Does Dustin have a car?" ← "Dustin does not have a car."
             if (unknown.Type != null && !found.ContainsKey(unknown.Type) && await GroundAsync(goal, from, unknown.Type) is { Polarity: not null } kindOutcome)
                 results.Add((new Dictionary<string, string> { [unknown.Id] = unknown.Type }, kindOutcome));
@@ -1267,7 +1315,7 @@ public class QuestionAnswerer : IQuestionAnswerer
             var results = new List<(Dictionary<string, string>, Outcome)>();
             foreach (var (candidate, claims) in found)
             {
-                if (Decide(claims, 0, new List<Proof>()) is { } outcome)
+                if (DecideLevels(claims.Select(c => (0, c)), new List<Proof>()) is { } outcome)
                     results.Add((new Dictionary<string, string> { [unknown.Id] = candidate }, outcome));
             }
             if (unknown.Type != null && !found.ContainsKey(unknown.Type) && await GroundAsync(goal, unknown.Type, to) is { Polarity: not null } kindOutcome)
@@ -1281,7 +1329,8 @@ public class QuestionAnswerer : IQuestionAnswerer
         /// </summary>
         private async Task<List<(Dictionary<string, string>, Outcome)>> MatchStoryAsync(StoryGoal goal, Dictionary<string, string> bindings)
         {
-            var groups = new SortedDictionary<string, (Dictionary<string, string> Added, int Level, List<Claim> Claims, List<Proof> Context)>(StringComparer.Ordinal);
+            // Every actor level is kept, so stronger evidence about a kind can outweigh a weak claim about the individual
+            var groups = new SortedDictionary<string, (Dictionary<string, string> Added, List<(int Level, Claim Claim)> Claims, List<Proof> Context)>(StringComparer.Ordinal);
             foreach (var eventEdge in (await InAsync(goal.Event)).Where(e => e.Type == "EVENT" && IsStory(e.FromNodeId)))
             {
                 var operators = eventEdge.Metadata.TryGetValue("operators", out var ops)
@@ -1294,24 +1343,19 @@ public class QuestionAnswerer : IQuestionAnswerer
                 foreach (var match in await MatchRolesAsync(goal.Roles, 0, roleEdges, bindings, new Dictionary<string, string>(StringComparer.Ordinal), new List<Proof>(), 0))
                 {
                     var key = string.Join("|", match.Added.OrderBy(a => a.Key, StringComparer.Ordinal).Select(a => $"{a.Key}={a.Value}"));
-                    if (!groups.TryGetValue(key, out var group)) groups[key] = group = (match.Added, int.MaxValue, new List<Claim>(), new List<Proof>());
+                    if (!groups.TryGetValue(key, out var group)) groups[key] = group = (match.Added, new List<(int Level, Claim Claim)>(), new List<Proof>());
                     var proof = new Proof(eventEdge, match.Level > 0 ? "inherited" : "story", polarity.Value);
                     if (polarity == Polarity.Reported)
                     {
                         group.Context.Add(proof);
                         continue;
                     }
-                    if (match.Level < group.Level)
-                    {
-                        group.Claims.Clear();
-                        groups[key] = group = (group.Added, match.Level, group.Claims, group.Context);
-                    }
-                    if (match.Level == group.Level) group.Claims.Add(new Claim(proof, match.Support));
+                    group.Claims.Add((match.Level, new Claim(proof, match.Support)));
                 }
             }
 
             return groups.Values
-                .Select(g => (g.Added, Decide(g.Claims, g.Level == int.MaxValue ? 0 : g.Level, g.Context) ?? Outcome.Unknown(g.Context)))
+                .Select(g => (g.Added, DecideLevels(g.Claims, g.Context) ?? Outcome.Unknown(g.Context)))
                 .ToList();
         }
 

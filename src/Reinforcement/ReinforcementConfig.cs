@@ -58,6 +58,13 @@ public class ReinforcementConfig
     public double SystemReliability { get; set; } = 0.9;
     public double LlmReliability { get; set; } = 0.2;
 
+    /// <summary>
+    /// Evidence leaning on an edge below this confidence (an LLM restating itself, at LlmReliability) decides an answer
+    /// only when nothing stronger bears on the question. Otherwise it is returned as context, ruled "outweighed", so a
+    /// weak claim about Pingu cannot override what a user said about penguins.
+    /// </summary>
+    public double DecidingReliability { get; set; } = 0.5;
+
     public double ReliabilityFor(string role) => role.ToLowerInvariant() switch
     {
         "user" => UserReliability,

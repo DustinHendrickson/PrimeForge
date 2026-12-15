@@ -409,6 +409,55 @@ public class QuestionAnswererTests
         Assert.Contains("model", answer.Evidence.Single().Sources);
     }
 
+    [Fact]
+    public async Task WeakClaims_DoNotOverrideStrongerEvidence_ForEvents()
+    {
+        var g = new TestGraph();
+        await g.Say("Birds can fly. Penguins are birds. Penguins cannot fly. Pingu is a penguin.");
+        // However often an LLM repeats itself, it does not outrank what a user said about penguins
+        for (var i = 0; i < 3; i++) await g.Say("Pingu can fly.", sourceId: "model", role: "llm");
+
+        var pingu = await Expect(g, "Can Pingu fly?", Verdicts.No);
+        Assert.Equal("No: IS: {Pingu, penguin}; penguin cannot fly", pingu.Text);
+        Assert.Equal(0.49, pingu.Confidence, 6);
+        Assert.DoesNotContain(pingu.Evidence, e => e.Sources.Contains("model"));
+        Assert.Contains(pingu.Context, e => e.Rule == "outweighed" && e.Polarity == "positive" && e.Sources.Contains("model"));
+    }
+
+    [Fact]
+    public async Task WeakClaims_DoNotOverrideStrongerEvidence_ForRelations()
+    {
+        var g = new TestGraph();
+        await g.Say("Dogs are friendly. Rex is a dog.");
+        await g.Say("Rex is not friendly.", sourceId: "model", role: "llm");
+
+        var friendly = await Expect(g, "Is Rex friendly?", Verdicts.Yes);
+        Assert.Contains(friendly.Evidence, e => e.Line == "DESCRIPTOR: {dog, friendly}" && e.Rule == "inherited");
+        Assert.Contains(friendly.Context, e => e.Rule == "outweighed" && e.Polarity == "negative" && e.Sources.Contains("model"));
+    }
+
+    [Fact]
+    public async Task WeakClaims_DoNotOverrideStrongerEvidence_ForKinds()
+    {
+        var g = new TestGraph();
+        await g.Say("Sundance is a dog.");
+        await g.Say("Sundance is not a dog.", sourceId: "model", role: "llm");
+
+        var dog = await Expect(g, "Is Sundance a dog?", Verdicts.Yes);
+        Assert.Equal(g.Config.UserReliability, dog.Confidence, 6);
+        Assert.Contains(dog.Context, e => e.Rule == "outweighed" && e.Polarity == "negative" && e.Sources.Contains("model"));
+    }
+
+    [Fact]
+    public async Task StrongExceptions_StillOverrideTheirKind()
+    {
+        var g = new TestGraph();
+        await g.Say("Birds can fly. Tweety is a bird. Tweety cannot fly.");
+
+        var tweety = await Expect(g, "Can Tweety fly?", Verdicts.No);
+        Assert.DoesNotContain(tweety.Context, e => e.Rule == "outweighed");
+    }
+
     // ------------------------------------------------------------------ reading fixes the questions needed
 
     [Theory]

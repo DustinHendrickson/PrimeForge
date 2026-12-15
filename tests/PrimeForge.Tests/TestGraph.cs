@@ -21,7 +21,7 @@ public class TestGraph
         Discourses = new DiscourseStore();
         Reading = new ReadingService(new Normalizer(), new SyntaxParser(new Tokenizer()), new RgTreeBuilder(), Compiler, Service,
             Discourses, Config);
-        Answerer = new QuestionAnswerer(Reading, Discourses, Repository, Service, Clock);
+        Answerer = new QuestionAnswerer(Reading, Discourses, Repository, Service, Clock, Config);
         Query = new QueryService(Repository, Activation, Service, Reading, Engine);
         Sidecar = new SidecarService(Reading, Answerer, Query, Service, Config, Clock);
     }
