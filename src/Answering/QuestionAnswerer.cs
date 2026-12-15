@@ -1,0 +1,1549 @@
+namespace PrimeForge;
+
+/// <summary>
+/// Answers questions from the reinforced graph, deterministically and with the reasoning shown.
+///
+/// A question compiles like any sentence, but its facts are wrapped in QUESTION(...). Each such fact becomes a goal:
+///   - nouns the question itself introduces ("a dog", "Dustin's hair" not yet known) and wh-placeholders
+///     (who → someone, what → something, where → place) are unknowns; everything else is a known node;
+///   - a verb relation pointing at its own story ("Did Rex eat?", "Can dogs swim?") becomes a story goal:
+///     a stored story with that event, those roles and compatible operators.
+/// Goals are solved against asserted edges only (an edge with no source is an association, not evidence), with three
+/// inference rules, each recorded on the evidence it produced:
+///   - subsumption: X IS dog, dog KIND animal → X IS animal; a kind denied higher up is denied below;
+///   - inheritance: what holds of a kind holds of its members, and the most specific level with any evidence decides,
+///     so "Penguins cannot fly" overrides "Birds can fly" for Pingu (instance beats kind, kind beats superkind);
+///   - containment: in the garden, and the garden is in the city → in the city.
+/// Operators decide polarity: NOT answers no, MAYBE maybe, SOME / MANY / FEW partly; THINK / SAY / IF / WANT /
+/// QUESTION are someone's report or a hypothesis, shown as context but never deciding.
+/// Weak evidence (leaning on an edge below ReinforcementConfig.DecidingReliability, such as an LLM restating itself)
+/// is set aside while anything stronger bears on the goal at any level, and returned as context ruled "outweighed".
+/// </summary>
+public class QuestionAnswerer : IQuestionAnswerer
+{
+    private readonly IReadingService _reading;
+    private readonly DiscourseStore _discourses;
+    private readonly ISemanticEdgeRepository _repository;
+    private readonly ISemanticGraphService _graph;
+    private readonly IClock _clock;
+    private readonly ReinforcementConfig _config;
+
+    public QuestionAnswerer(IReadingService reading, DiscourseStore discourses, ISemanticEdgeRepository repository,
+        ISemanticGraphService graph, IClock clock, ReinforcementConfig config)
+    {
+        _reading = reading;
+        _discourses = discourses;
+        _repository = repository;
+        _graph = graph;
+        _clock = clock;
+        _config = config;
+    }
+
+    public async Task<AskResult> AskAsync(AskRequest request)
+    {
+        var discourse = Snapshot(request.ConversationId, request.SpeakerId, request.AddresseeId, "ask");
+        var result = new AskResult();
+        foreach (var sentence in _reading.Compile(request.Question, discourse).Sentences.Where(s => s.RgTree.Mood == "interrogative"))
+        {
+            var answer = await new Session(_repository, _config.DecidingReliability).AnswerAsync(sentence);
+            if (request.Reinforce) await ReinforceAsync(answer, request.SourceId);
+            result.Answers.Add(answer);
+        }
+        return result;
+    }
+
+    public async Task<CheckResult> CheckAsync(CheckRequest request)
+    {
+        // Every sentence is compiled (so later pronouns resolve), but only statements assert anything
+        var discourse = Snapshot(request.ConversationId, request.SpeakerId, request.AddresseeId, "check");
+        var result = new CheckResult();
+        foreach (var sentence in _reading.Compile(request.Text, discourse).Sentences.Where(s => s.RgTree.Mood == "declarative"))
+            result.Sentences.Add(await CheckAsync(sentence));
+        return result;
+    }
+
+    public Task<Answer> AnswerAsync(SentenceReading question) => new Session(_repository, _config.DecidingReliability).AnswerAsync(question);
+
+    public Task<SentenceCheck> CheckAsync(SentenceReading statement) => new Session(_repository, _config.DecidingReliability).CheckAsync(statement);
+
+    /// <summary>A copy of the conversation to read in: pronouns resolve as they would there, and the conversation is untouched.</summary>
+    private DiscourseContext Snapshot(string? conversationId, string? speakerId, string? addresseeId, string fallbackId)
+    {
+        var live = conversationId == null ? null : _discourses.Find(conversationId);
+        var discourse = live?.Snapshot() ?? new DiscourseContext(conversationId ?? fallbackId);
+        if (speakerId != null) discourse.SpeakerId = speakerId;
+        if (addresseeId != null) discourse.AddresseeId = addresseeId;
+        return discourse;
+    }
+
+    /// <summary>Retrieval strengthens what was retrieved: SuccessfulUse on every edge that decided the answer.</summary>
+    private async Task ReinforceAsync(Answer answer, string sourceId)
+    {
+        var used = answer.Evidence.Concat(answer.Items.SelectMany(i => i.Evidence))
+            .Where(e => e.Polarity != "reported")
+            .DistinctBy(e => e.EdgeId)
+            .OrderBy(e => e.EdgeId, StringComparer.Ordinal);
+        foreach (var evidence in used)
+        {
+            await _graph.ReinforceExistingAsync(evidence.FromNodeId, evidence.Type, evidence.ToNodeId, ReinforcementSignal.SuccessfulUse,
+                new EdgeSource { SourceId = sourceId, RawText = answer.Question, Timestamp = _clock.UtcNow });
+        }
+    }
+
+    // ======================================================================================
+
+    private const int MaxDepth = 8;
+    private const int MaxClosure = 64;
+    private const int MaxSolutions = 256;
+
+    /// <summary>What wh-words and indefinites compile to: stand-ins for an unknown, never an answer.</summary>
+    private static readonly HashSet<string> Placeholders = new(StringComparer.Ordinal)
+        { "someone", "something", "place", "time", "thing", "way", "because" };
+
+    private static readonly HashSet<string> Hierarchy = new(StringComparer.Ordinal) { "IS", "KIND" };
+
+    /// <summary>Relations that say where something is; BE_SOMEWHERE (where-questions) is answered by any of them.</summary>
+    private static readonly HashSet<string> Spatial = new(StringComparer.Ordinal)
+        { "BE_SOMEWHERE", "INSIDE", "ABOVE", "BELOW", "NEAR", "FAR", "SIDE", "on(thing, surface)" };
+
+    /// <summary>Attitudes are about the kind itself: liking one cat does not show liking cats.</summary>
+    private static readonly HashSet<string> KindObjectCores = new(StringComparer.Ordinal)
+        { "FEEL(GOOD)", "FEEL(BAD)", "FEEL", "WANT", "DONT_WANT", "KNOW", "THINK", "LIKE" };
+
+    private static readonly HashSet<string> StoryRoles = new(StringComparer.Ordinal)
+        { "ACTOR", "OBJECT", "RECIPIENT", "ATTRIBUTE", "LOCATION", "TARGET", "SOURCE", "INSTRUMENT", "TIME", "TOPIC", "BENEFICIARY" };
+
+    /// <summary>Operators that keep the fact true: very big is big, all dogs have legs → dogs have legs.</summary>
+    private static readonly HashSet<string> Neutral = new(StringComparer.Ordinal) { "VERY", "ALL" };
+
+    /// <summary>Operators that put the fact in someone's mouth or mind, or in a hypothetical: not asserted.</summary>
+    private static readonly HashSet<string> Reported = new(StringComparer.Ordinal) { "QUESTION", "IF", "THINK", "SAY", "WANT", "DONT_WANT" };
+
+    private static readonly HashSet<string> Qualifiers = new(StringComparer.Ordinal) { "SOME", "MANY", "FEW", "MUCH", "LITTLE" };
+
+    /// <summary>Evaluator and descriptor primes that exclude each other.</summary>
+    private static readonly Dictionary<string, string> OppositePrimes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["big"] = "small", ["small"] = "big", ["good"] = "bad", ["bad"] = "good",
+        ["near"] = "far", ["far"] = "near", ["live"] = "die", ["die"] = "live"
+    };
+
+    private enum Polarity { Positive, Negative, Possible, Partial, Conflicting, Reported }
+
+    private static bool IsStory(string id) => id.StartsWith("story:", StringComparison.Ordinal);
+
+    private static bool Asserted(SemanticEdge edge) => edge.Sources.Count > 0 && edge.Confidence > 0;
+
+    /// <summary>
+    /// What an edge with these operators says about a goal with those: positive, negative, possible (MAYBE, or only
+    /// able to), partial (SOME / MANY / FEW), reported (THINK / SAY / IF / WANT / QUESTION), or null when it does not
+    /// bear on the goal at all.
+    /// </summary>
+    private static Polarity? Classify(IEnumerable<string> edgeOperators, IEnumerable<string> goalOperators)
+    {
+        var edge = edgeOperators.Where(w => !Neutral.Contains(w)).ToList();
+        var goal = goalOperators.Where(w => !Neutral.Contains(w)).ToList();
+
+        var edgeReported = edge.Where(Reported.Contains).ToList();
+        var goalReported = goal.Where(Reported.Contains).ToList();
+        if (goalReported.Any(w => !edgeReported.Contains(w))) return null;
+        if (edgeReported.Any(w => !goalReported.Contains(w))) return Polarity.Reported;
+        edge.RemoveAll(Reported.Contains);
+        goal.RemoveAll(Reported.Contains);
+
+        var edgeCan = edge.Remove("CAN");
+        var goalCan = goal.Remove("CAN");
+        var edgeNot = edge.Remove("NOT");
+        var goalNot = goal.Remove("NOT");
+        var edgeMaybe = edge.Remove("MAYBE");
+        goal.Remove("MAYBE");
+        var edgeQualified = edge.RemoveAll(Qualifiers.Contains) > 0;
+        goal.RemoveAll(Qualifiers.Contains);
+        if (edge.Count > 0 || goal.Count > 0) return null;
+
+        var polarity = edgeNot == goalNot ? Polarity.Positive : Polarity.Negative;
+        // Being able to is not doing ("Rex can swim" only suggests he swims); not being able to rules it out
+        if (edgeCan && !goalCan) return polarity == Polarity.Negative ? Polarity.Negative : Polarity.Possible;
+        // Doing shows being able to; not doing shows nothing about ability
+        if (goalCan && !edgeCan) return polarity == Polarity.Positive ? Polarity.Positive : null;
+        if (edgeMaybe) return Polarity.Possible;
+        if (edgeQualified) return Polarity.Partial;
+        return polarity;
+    }
+
+    private static Polarity Flip(Polarity p) => p switch
+    {
+        Polarity.Positive => Polarity.Negative,
+        Polarity.Negative => Polarity.Positive,
+        _ => p
+    };
+
+    private static string Lower(Polarity p) => p.ToString().ToLowerInvariant();
+
+    // ------------------------------------------------------------------ goals
+
+    /// <summary>A known node, or an unknown (optionally of a kind: the question's "a dog").</summary>
+    private sealed class Term
+    {
+        public Term(string id, bool isVar, string? type, string label, string? wh = null)
+        {
+            Id = id;
+            IsVar = isVar;
+            Type = type;
+            Label = label;
+            Wh = wh;
+        }
+
+        public string Id { get; }
+        public bool IsVar { get; }
+        public string? Type { get; }
+        public string Label { get; }
+
+        /// <summary>The wh-phrase that asks for this unknown: which, what, how many, how much, what kind, or how (a degree).</summary>
+        public string? Wh { get; }
+
+        /// <summary>What the question asks for: a wh-word's stand-in (who, what, where) or a wh-phrase's noun (which dog).</summary>
+        public bool Asked => IsVar && (Wh != null || Placeholders.Contains(Id));
+
+        /// <summary>The unknown is a dimension's value (what color, how big) rather than a thing.</summary>
+        public bool IsDimension => Type != null && Lexicon.AdjectiveClasses.ContainsKey(Type);
+
+        /// <summary>"What kind of dog": a kind below the named one, not an individual.</summary>
+        public bool KindOf => Wh?.EndsWith(" kind", StringComparison.Ordinal) == true;
+
+        /// <summary>"How many cats": the answer is a number.</summary>
+        public bool Counted => Wh is "how many" or "how much";
+
+        public override string ToString() => IsVar ? $"?{Label}" : Label;
+    }
+
+    private abstract class Goal
+    {
+        public List<string> Operators { get; init; } = new();
+        public abstract IEnumerable<Term> Terms { get; }
+        public abstract override string ToString();
+    }
+
+    private sealed class RelationGoal : Goal
+    {
+        public string Core { get; init; } = string.Empty;
+        public Term From { get; init; } = null!;
+        public Term To { get; init; } = null!;
+
+        public override IEnumerable<Term> Terms => new[] { From, To };
+        public bool IsHierarchy => Hierarchy.Contains(Core);
+        public bool IsPlace => Core is "BE_SOMEWHERE" or "INSIDE";
+
+        /// <summary>Asked about a kind as object, members of the kind count ("Does Dustin have a dog?" ← has Rex, a dog).</summary>
+        public bool Downward => !IsHierarchy && !KindObjectCores.Contains(Core);
+
+        public bool Matches(string edgeCore) =>
+            Core == "BE_SOMEWHERE" ? Spatial.Contains(edgeCore) : IsHierarchy ? Hierarchy.Contains(edgeCore) : edgeCore == Core;
+
+        public override string ToString() => $"{RelationType.Compose(Operators, Core)}: {{{From}, {To}}}";
+    }
+
+    private sealed class StoryGoal : Goal
+    {
+        public string Event { get; init; } = string.Empty;
+        public List<(string Role, Term Term)> Roles { get; init; } = new();
+
+        public override IEnumerable<Term> Terms => Roles.Select(r => r.Term);
+
+        public override string ToString() =>
+            $"{RelationType.Compose(Operators, "EVENT")}: {{{Event}, {string.Join(", ", Roles.Select(r => $"{r.Role} {r.Term}"))}}}";
+    }
+
+    /// <summary>
+    /// The goals a sentence sets. A question's are its QUESTION(...) facts, less the QUESTION; a statement's
+    /// (<paramref name="claims"/>) are the facts it asserts, operators and all ("Pingu cannot fly" asks for NOT(CAN)).
+    /// Either way, someone or something the sentence introduces ("a dog") is an unknown to be found.
+    /// </summary>
+    private static List<Goal> BuildGoals(SemanticResult result, bool claims = false)
+    {
+        var triples = result.Triples;
+        var introduced = triples.Where(t => t.Provenance.ScriptId == "referent")
+            .GroupBy(t => t.ResolvedSubjectId, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => (Kind: g.First().ResolvedObjectId, Resolution: g.First().Metadata.GetValueOrDefault("resolution") ?? string.Empty),
+                StringComparer.Ordinal);
+
+        Term TermFor(string id, string name)
+        {
+            if (introduced.TryGetValue(id, out var referent))
+            {
+                // "which dog" asks for a dog; "what colour" for a value of the color dimension
+                var wh = referent.Resolution.StartsWith("wh:", StringComparison.Ordinal) ? referent.Resolution[3..] : null;
+                var kind = wh != null && Lexicon.DimensionNouns.TryGetValue(referent.Kind, out var dimension) ? dimension : referent.Kind;
+                return new Term(id, true, kind, kind, wh);
+            }
+            return Placeholders.Contains(id) ? new Term(id, true, null, id) : new Term(id, false, null, name);
+        }
+
+        var goals = new List<Goal>();
+        var storyIds = new List<string>();
+        foreach (var t in triples)
+        {
+            if (t.IsStoryEdge || t.Provenance.ScriptId == "referent" || t.Metadata.GetValueOrDefault("lexical") == "true"
+                || t.Provenance.ScriptId.StartsWith("molecule:", StringComparison.Ordinal))
+                continue;
+            var type = RelationType.Parse(t.Type);
+            if (!claims && !type.Wrappers.Contains("QUESTION")) continue;
+            if (IsStory(t.ResolvedObjectId))
+            {
+                // "Did Rex eat?" — the verb relation points at its own story: ask for the event instead
+                if (!storyIds.Contains(t.ResolvedObjectId)) storyIds.Add(t.ResolvedObjectId);
+                continue;
+            }
+            var from = TermFor(t.ResolvedSubjectId, t.Subject);
+            var to = TermFor(t.ResolvedObjectId, t.Object);
+            var core = type.Core;
+            // "What color is Rex?" is not asking what Rex is: it asks for his descriptor that is a color
+            if (Hierarchy.Contains(core) && to.Asked && to.IsDimension) core = "DESCRIPTOR";
+            // "How big is Rex?": big only names the dimension (size); the value is the unknown. One unknown per subject
+            // and dimension, so "how huge" (huge, and VERY big) asks once.
+            if (core == "DESCRIPTOR" && t.Metadata.GetValueOrDefault("wh") == "how" && Lexicon.DimensionOf(t.Object) is { } asked)
+                to = new Term($"how:{from.Id}:{asked}", true, asked, asked, "how");
+            goals.Add(new RelationGoal { Core = core, Operators = Asked(type.Wrappers), From = from, To = to });
+        }
+
+        // A question asks whether its facts hold; a statement asserts them, so its operators are part of what is checked
+        List<string> Asked(IEnumerable<string> operators) => claims ? operators.ToList() : operators.Where(o => o != "QUESTION").ToList();
+
+        foreach (var storyId in storyIds)
+        {
+            var story = result.Stories.FirstOrDefault(s => s.InstanceId == storyId);
+            if (story == null || story.Event.Length == 0) continue;
+            goals.Add(new StoryGoal
+            {
+                Event = story.Event,
+                Operators = Asked(story.Operators),
+                Roles = triples
+                    .Where(t => t.ResolvedSubjectId == storyId && StoryRoles.Contains(t.Type) && t.Provenance.ScriptId == "story_instance")
+                    .Select(t => (t.Type, TermFor(t.ResolvedObjectId, t.Object)))
+                    .ToList()
+            });
+        }
+        return goals.DistinctBy(g => g.ToString()).ToList();
+    }
+
+    /// <summary>Known ends first, so every later goal starts from something bound; relation goals before story goals.</summary>
+    private static List<Goal> Order(List<Goal> goals)
+    {
+        var ordered = new List<Goal>();
+        var bound = new HashSet<string>(StringComparer.Ordinal);
+        var rest = goals.ToList();
+        while (rest.Count > 0)
+        {
+            int Openness(Goal g)
+            {
+                var unbound = g.Terms.Count(t => t.IsVar && !bound.Contains(t.Id));
+                return unbound == 0 ? 0 : g.Terms.Count() > unbound ? 1 : 2;
+            }
+            var next = rest.OrderBy(Openness).ThenBy(g => g is StoryGoal ? 1 : 0).ThenBy(goals.IndexOf).First();
+            ordered.Add(next);
+            rest.Remove(next);
+            foreach (var t in next.Terms.Where(t => t.IsVar)) bound.Add(t.Id);
+        }
+        return ordered;
+    }
+
+    // ------------------------------------------------------------------ evidence
+
+    private sealed record Proof(SemanticEdge Edge, string Rule, Polarity Polarity);
+
+    /// <summary>One piece of evidence for a goal, with the edges it leans on (type and containment chains).</summary>
+    private sealed record Claim(Proof Proof, IReadOnlyList<Proof> Support, string? Relation = null)
+    {
+        public double Confidence => Combined(Edges);
+
+        public IEnumerable<Proof> Proofs => Support.Append(Proof);
+
+        public IEnumerable<SemanticEdge> Edges => Proofs.Select(p => p.Edge);
+    }
+
+    /// <summary>
+    /// How far a set of edges can be trusted together. Edges asserted by the same sentence are one piece of evidence
+    /// ("Rex is in the garden" writes both BE_SOMEWHERE and INSIDE), so they count once, at their best; separate
+    /// sentences must all hold, so their confidences multiply.
+    /// </summary>
+    private static double Combined(IEnumerable<SemanticEdge> edges)
+    {
+        var groups = new List<(HashSet<string> Assertions, double Confidence)>();
+        foreach (var edge in edges.DistinctBy(e => e.Id))
+        {
+            var assertions = AssertionKeys(edge).ToHashSet(StringComparer.Ordinal);
+            var merged = (Assertions: assertions, edge.Confidence);
+            foreach (var group in groups.Where(g => g.Assertions.Overlaps(assertions)).ToList())
+            {
+                merged.Assertions.UnionWith(group.Assertions);
+                merged.Confidence = Math.Max(merged.Confidence, group.Confidence);
+                groups.Remove(group);
+            }
+            groups.Add(merged);
+        }
+        return groups.Aggregate(1.0, (c, g) => c * g.Confidence);
+    }
+
+    /// <summary>Where an edge was asserted: one key per source and sentence.</summary>
+    private static IEnumerable<string> AssertionKeys(SemanticEdge edge) =>
+        edge.Sources.Select(s => $"{s.SourceId}|{s.Provenance?.SentenceId ?? s.RawText}");
+
+    private sealed class Outcome
+    {
+        /// <summary>Null: nothing read so far bears on the goal.</summary>
+        public Polarity? Polarity { get; init; }
+
+        /// <summary>0 = about the thing itself; n = from a kind n steps up (or a place n containers out).</summary>
+        public int Level { get; init; }
+
+        public List<Claim> Claims { get; init; } = new();
+        public List<Proof> Context { get; init; } = new();
+
+        public double Confidence => Claims.Count == 0 ? 0 : Claims.Max(c => c.Confidence);
+
+        /// <summary>Not read as such: inherited from a kind, concluded up a kind chain, or from a containing place.</summary>
+        public bool Inferred => Level > 0 || Claims.Any(c => c.Proofs.Any(p => p.Rule is "inherited" or "subsumption" or "contained"));
+
+        /// <summary>The strongest claim: alternatives for the same goal do not all need to hold.</summary>
+        public Claim? Best => Claims.OrderByDescending(c => c.Confidence).FirstOrDefault();
+
+        /// <summary>The relation that answered (INSIDE rather than BE_SOMEWHERE for a where-question).</summary>
+        public string? Relation => Claims
+            .Select(c => c.Relation ?? RelationType.Parse(c.Proof.Edge.Type).Core)
+            .OrderBy(r => r == "BE_SOMEWHERE" ? 1 : 0)
+            .FirstOrDefault();
+
+        public static Outcome Unknown(List<Proof>? context = null) => new() { Context = context ?? new List<Proof>() };
+    }
+
+    private static IEnumerable<Proof> Support(IEnumerable<SemanticEdge> path, string rule) =>
+        path.Select(e => new Proof(e, rule, Polarity.Positive));
+
+    /// <summary>
+    /// Evidence at one level: both ways is conflicting; otherwise the strongest kind present decides
+    /// (positive / negative, then partial, then possible). Reported claims never decide.
+    /// </summary>
+    private static Outcome? Decide(List<Claim> claims, int level, List<Proof> context)
+    {
+        var decisive = claims.Where(c => c.Proof.Polarity != Polarity.Reported).ToList();
+        if (decisive.Count == 0) return null;
+        bool Has(Polarity p) => decisive.Any(c => c.Proof.Polarity == p);
+        var polarity = Has(Polarity.Positive) && Has(Polarity.Negative) ? Polarity.Conflicting
+            : Has(Polarity.Positive) ? Polarity.Positive
+            : Has(Polarity.Negative) ? Polarity.Negative
+            : Has(Polarity.Partial) ? Polarity.Partial
+            : Polarity.Possible;
+        var chosen = polarity == Polarity.Conflicting
+            ? decisive.Where(c => c.Proof.Polarity is Polarity.Positive or Polarity.Negative).ToList()
+            : decisive.Where(c => c.Proof.Polarity == polarity).ToList();
+        return new Outcome { Polarity = polarity, Level = level, Claims = chosen, Context = context };
+    }
+
+    /// <summary>
+    /// The most specific level with evidence decides, so exceptions beat defaults ("Penguins cannot fly" beats
+    /// "Birds can fly" for Pingu, instance beats kind, kind beats superkind).
+    /// </summary>
+    private static Outcome? MostSpecific(IEnumerable<(int Level, Claim Claim)> claims, List<Proof> context)
+    {
+        foreach (var level in claims.GroupBy(c => c.Level).OrderBy(g => g.Key))
+        {
+            if (Decide(level.Select(c => c.Claim).ToList(), level.Key, context) is { } outcome) return outcome;
+        }
+        return null;
+    }
+
+    /// <summary>Weak claims that went the other way, kept as context so the answer still shows what was set aside.</summary>
+    private static Outcome Outweigh(Outcome outcome, IEnumerable<Claim> weak)
+    {
+        var against = weak.Where(c => c.Proof.Polarity != outcome.Polarity).Select(c => c.Proof with { Rule = "outweighed" }).ToList();
+        if (against.Count == 0) return outcome;
+        return new Outcome { Polarity = outcome.Polarity, Level = outcome.Level, Claims = outcome.Claims, Context = outcome.Context.Concat(against).ToList() };
+    }
+
+    private sealed record Solution(Dictionary<string, string> Bindings, List<(Goal Goal, Outcome Outcome)> Outcomes)
+    {
+        public string Verdict
+        {
+            get
+            {
+                var polarities = Outcomes.Select(o => o.Outcome.Polarity).ToList();
+                if (polarities.Contains(Polarity.Negative)) return Verdicts.No;
+                if (polarities.Contains(null)) return Verdicts.Unknown;
+                if (polarities.Contains(Polarity.Conflicting)) return Verdicts.Conflicting;
+                if (polarities.Contains(Polarity.Possible)) return Verdicts.Maybe;
+                if (polarities.Contains(Polarity.Partial)) return Verdicts.Partly;
+                return Verdicts.Yes;
+            }
+        }
+
+        /// <summary>The outcomes the verdict rests on: the denials for a no, everything known otherwise.</summary>
+        public IEnumerable<Outcome> Deciding => Verdict == Verdicts.No
+            ? Outcomes.Select(o => o.Outcome).Where(o => o.Polarity == Polarity.Negative)
+            : Outcomes.Select(o => o.Outcome).Where(o => o.Polarity != null);
+
+        public double Confidence => Verdict == Verdicts.Unknown ? 0
+            : Verdict == Verdicts.No ? Deciding.Max(o => o.Confidence)
+            : Combined(Edges);
+
+        /// <summary>Every goal's strongest claim, together: what the verdict needs to be true at once.</summary>
+        public IEnumerable<SemanticEdge> Edges => Deciding.Select(o => o.Best).Where(c => c != null).SelectMany(c => c!.Edges);
+
+        public bool Inferred => Deciding.Any(o => o.Inferred);
+    }
+
+    private static int Rank(string verdict) => verdict switch
+    {
+        Verdicts.Yes => 0,
+        Verdicts.Partly => 1,
+        Verdicts.Maybe => 2,
+        Verdicts.Conflicting => 3,
+        Verdicts.No => 4,
+        _ => 5
+    };
+
+    // ======================================================================================
+
+    /// <summary>One question against the graph, with per-question caches of edges, names and type closures.</summary>
+    private sealed class Session
+    {
+        private sealed record Step(string Node, int Distance, List<SemanticEdge> Path);
+
+        private sealed record RoleMatch(Dictionary<string, string> Added, List<Proof> Support, int Level);
+
+        private readonly ISemanticEdgeRepository _repository;
+        private readonly Dictionary<string, IReadOnlyList<SemanticEdge>> _edges = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, SemanticNode?> _nodes = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, List<Step>> _supertypes = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, List<Step>> _subtypes = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, List<Step>> _containers = new(StringComparer.Ordinal);
+
+        /// <summary>The story edge each when / why / where item was read from.</summary>
+        private readonly Dictionary<AnswerItem, SemanticEdge> _itemEdges = new(ReferenceEqualityComparer.Instance);
+
+        private readonly double _decidingReliability;
+
+        public Session(ISemanticEdgeRepository repository, double decidingReliability)
+        {
+            _repository = repository;
+            _decidingReliability = decidingReliability;
+        }
+
+        /// <summary>Leans on at least one edge below the deciding reliability: an LLM restating itself, a rumor.</summary>
+        private bool Weak(Claim claim) => claim.Edges.Any(e => e.Confidence < _decidingReliability);
+
+        /// <summary>
+        /// The most specific level decides, among the stronger claims first. Weak claims decide only when no stronger
+        /// claim bears on the goal at any level; when stronger evidence decides, the weak claims it went against are
+        /// returned as context.
+        /// </summary>
+        private Outcome? DecideLevels(IEnumerable<(int Level, Claim Claim)> claims, List<Proof> context)
+        {
+            var all = claims.ToList();
+            var weak = all.Where(c => Weak(c.Claim)).ToList();
+            if (MostSpecific(all.Where(c => !Weak(c.Claim)), context) is { } outcome) return Outweigh(outcome, weak.Select(c => c.Claim));
+            return MostSpecific(weak, context);
+        }
+
+        public async Task<Answer> AnswerAsync(SentenceReading sentence)
+        {
+            var answer = new Answer { Question = sentence.Text, SentenceId = sentence.SentenceId, WhWord = sentence.RgTree.WhWord };
+            var goals = BuildGoals(sentence.Result);
+            answer.Goals = goals.Select(g => g.ToString()).ToList();
+            if (goals.Count == 0)
+            {
+                answer.Text = "Unknown: the question names nothing to look for.";
+                return answer;
+            }
+
+            var solutions = new List<Solution>();
+            await SolveAsync(Order(goals), 0, new Dictionary<string, string>(StringComparer.Ordinal), new List<(Goal, Outcome)>(), solutions);
+            solutions = await ScopeQuantitiesAsync(solutions);
+            answer.Context = await RenderAsync(solutions.SelectMany(s => s.Outcomes).SelectMany(o => o.Outcome.Context));
+
+            if (answer.WhWord == null) await AnswerYesNoAsync(answer, goals, solutions);
+            else await AnswerWhAsync(answer, goals, solutions);
+            return answer;
+        }
+
+        // ------------------------------------------------------------------ answers
+
+        private async Task AnswerYesNoAsync(Answer answer, List<Goal> goals, List<Solution> solutions)
+        {
+            var best = Best(goals, solutions);
+            answer.Verdict = best?.Verdict ?? Verdicts.Unknown;
+            answer.Confidence = best?.Confidence ?? 0;
+            answer.Evidence = best == null ? new List<AnswerEvidence>() : await RenderAsync(best.Deciding.SelectMany(o => o.Claims).SelectMany(c => c.Proofs));
+            answer.Text = Line(answer.Verdict, answer.Evidence, answer.Context);
+        }
+
+        /// <summary>
+        /// A statement, checked: its facts are goals exactly as "is it so?" would set them, so a claim is supported or
+        /// contradicted by the same evidence and inference that would answer the question.
+        /// </summary>
+        public async Task<SentenceCheck> CheckAsync(SentenceReading sentence)
+        {
+            var check = new SentenceCheck { Sentence = sentence.Text, SentenceId = sentence.SentenceId };
+            var goals = BuildGoals(sentence.Result, claims: true);
+            if (goals.Count == 0)
+            {
+                check.Text = "Nothing to check.";
+                return check;
+            }
+
+            var solutions = new List<Solution>();
+            await SolveAsync(Order(goals), 0, new Dictionary<string, string>(StringComparer.Ordinal), new List<(Goal, Outcome)>(), solutions);
+            solutions = await ScopeQuantitiesAsync(solutions);
+            check.Context = await RenderAsync(solutions.SelectMany(s => s.Outcomes).SelectMany(o => o.Outcome.Context));
+
+            var best = Best(goals, solutions);
+            check.Verdict = ClaimVerdict(best?.Verdict ?? Verdicts.Unknown);
+            check.Confidence = best?.Confidence ?? 0;
+            check.Evidence = best == null ? new List<AnswerEvidence>() : await RenderAsync(best.Deciding.SelectMany(o => o.Claims).SelectMany(c => c.Proofs));
+            foreach (var goal in goals)
+            {
+                var outcome = best?.Outcomes.FirstOrDefault(o => o.Goal == goal).Outcome;
+                check.Claims.Add(new ClaimCheck
+                {
+                    Claim = goal.ToString(),
+                    Verdict = outcome?.Polarity switch
+                    {
+                        Polarity.Positive => ClaimVerdicts.Supported,
+                        Polarity.Negative => ClaimVerdicts.Contradicted,
+                        Polarity.Possible => ClaimVerdicts.Possible,
+                        Polarity.Partial => ClaimVerdicts.Partly,
+                        Polarity.Conflicting => ClaimVerdicts.Disputed,
+                        _ => ClaimVerdicts.New
+                    },
+                    Confidence = outcome?.Confidence ?? 0,
+                    Evidence = outcome?.Polarity == null ? new List<AnswerEvidence>() : await RenderAsync(outcome.Claims.SelectMany(c => c.Proofs))
+                });
+            }
+            // A new sentence is new for what it adds: name that, not the parts already known
+            var added = check.Claims.Where(c => c.Verdict == ClaimVerdicts.New).Select(c => c.Claim).ToList();
+            check.Text = check.Verdict == ClaimVerdicts.New ? $"New: {string.Join("; ", added)}" : Line(check.Verdict, check.Evidence, check.Context);
+            return check;
+        }
+
+        private static string ClaimVerdict(string verdict) => verdict switch
+        {
+            Verdicts.Yes => ClaimVerdicts.Supported,
+            Verdicts.No => ClaimVerdicts.Contradicted,
+            Verdicts.Maybe => ClaimVerdicts.Possible,
+            Verdicts.Partly => ClaimVerdicts.Partly,
+            Verdicts.Conflicting => ClaimVerdicts.Disputed,
+            _ => ClaimVerdicts.New
+        };
+
+        /// <summary>The solution that best answers "is it so?": best verdict, then surest, then read rather than inferred.</summary>
+        private static Solution? Best(List<Goal> goals, List<Solution> solutions)
+        {
+            var kinds = goals.SelectMany(g => g.Terms).Where(t => t.Type != null).DistinctBy(t => t.Id)
+                .ToDictionary(t => t.Id, t => t.Type!, StringComparer.Ordinal);
+            return solutions
+                .OrderBy(s => Rank(s.Verdict))
+                .ThenByDescending(s => s.Confidence)
+                .ThenBy(s => s.Inferred)
+                // An individual ("Rex") explains better than the kind itself
+                .ThenBy(s => s.Bindings.Count(b => kinds.GetValueOrDefault(b.Key) == b.Value))
+                .ThenBy(s => string.Join("|", s.Bindings.OrderBy(b => b.Key, StringComparer.Ordinal).Select(b => b.Value)), StringComparer.Ordinal)
+                .FirstOrDefault();
+        }
+
+        /// <summary>"No: IS: {Pingu, penguin}; penguin cannot fly": the verdict and what decided it.</summary>
+        private static string Line(string verdict, List<AnswerEvidence> evidence, List<AnswerEvidence> context)
+        {
+            var word = char.ToUpperInvariant(verdict[0]) + verdict[1..];
+            // A story reads as its sentence ("penguin cannot fly"); its role edges are folded into that
+            // "IS: {hair, hair}" only types a referent by its own noun: it explains nothing to a reader
+            var lines = evidence
+                .Where(e => !(IsStory(e.FromNodeId) && StoryRoles.Contains(e.Type)))
+                .Where(e => !(e.Type == "IS" && e.Line[(e.Line.IndexOf('{') + 1)..^1].Split(", ") is [var a, var b] && a == b))
+                .Select(e => e.Note ?? e.Line)
+                .ToList();
+            return lines.Count > 0 ? $"{word}: {string.Join("; ", lines)}"
+                : context.Count > 0 ? $"{word}; only reported: {string.Join("; ", context.Select(e => e.Line))}"
+                : $"{word}.";
+        }
+
+        private async Task AnswerWhAsync(Answer answer, List<Goal> goals, List<Solution> solutions)
+        {
+            var good = solutions
+                .Where(s => s.Verdict is Verdicts.Yes or Verdicts.Partly or Verdicts.Maybe or Verdicts.Conflicting)
+                .OrderBy(s => Rank(s.Verdict))
+                .ThenByDescending(s => s.Confidence)
+                .ToList();
+            var unknowns = goals.SelectMany(g => g.Terms).Where(t => t.Asked).DistinctBy(t => t.Id).ToList();
+            var phrased = unknowns.Any(t => t.Wh != null);
+            var items = new List<AnswerItem>();
+
+            if (!phrased && (answer.WhWord is "when" or "why" or "how" || answer.WhWord == "where" && unknowns.Count == 0))
+            {
+                // The event is known; the answer hangs off the stories it was read in
+                var anchor = good.FirstOrDefault();
+                if (anchor != null)
+                {
+                    answer.Evidence = await RenderAsync(anchor.Deciding.SelectMany(o => o.Claims).SelectMany(c => c.Proofs));
+                    var stories = good.SelectMany(s => s.Deciding).SelectMany(o => o.Claims).SelectMany(StoriesOf).Distinct().ToList();
+                    items = answer.WhWord switch
+                    {
+                        "when" => await TimesAsync(stories),
+                        "why" => await CausesAsync(stories),
+                        "where" => await PlacesAsync(stories),
+                        _ => new List<AnswerItem>()
+                    };
+                    // The event and the edge that places it must both hold
+                    foreach (var item in items) item.Confidence = Combined(anchor.Edges.Append(_itemEdges[item]));
+                }
+            }
+            else
+            {
+                foreach (var unknown in unknowns)
+                {
+                    var found = new List<Found>();
+                    foreach (var solution in good)
+                    {
+                        if (!solution.Bindings.TryGetValue(unknown.Id, out var node) || found.Any(f => f.Item.NodeId == node)) continue;
+                        var binding = solution.Outcomes.FirstOrDefault(o => o.Goal.Terms.Contains(unknown) && o.Outcome.Polarity != null).Outcome;
+                        var name = await DescribeAsync(node);
+                        // "How big is Rex?" → very big
+                        if (unknown.IsDimension && binding?.Best is { } best && RelationType.Parse(best.Proof.Edge.Type).Wrappers.Contains("VERY")) name = $"very {name}";
+                        var item = new AnswerItem
+                        {
+                            NodeId = node,
+                            Name = name,
+                            Relation = binding?.Relation,
+                            Polarity = solution.Verdict switch
+                            {
+                                Verdicts.Partly => "partial",
+                                Verdicts.Maybe => "possible",
+                                Verdicts.Conflicting => "conflicting",
+                                _ => "positive"
+                            },
+                            Confidence = solution.Confidence,
+                            Inferred = solution.Inferred,
+                            Evidence = await RenderAsync(solution.Deciding.SelectMany(o => o.Claims).SelectMany(c => c.Proofs))
+                        };
+                        found.Add(new Found(item, solution.Edges.ToList()));
+                    }
+                    if (unknown.Type != null) found = await RefineAsync(unknown, found);
+                    if (unknown.Counted)
+                    {
+                        await CountAsync(answer, unknown, found, solutions);
+                        return;
+                    }
+                    items.AddRange(found.Select(f => f.Item).Where(i => items.All(x => x.NodeId != i.NodeId)));
+                }
+                answer.Evidence = items.SelectMany(i => i.Evidence).DistinctBy(e => e.EdgeId).ToList();
+            }
+
+            answer.Items = Sorted(items);
+            answer.Verdict = answer.Items.Count > 0 ? Verdicts.Answered : Verdicts.Unknown;
+            answer.Confidence = answer.Items.Count > 0 ? answer.Items.Max(i => i.Confidence) : 0;
+            answer.Text = answer.Items.Count > 0 ? string.Join(", ", answer.Items.Select(i => i.Name)) : "Unknown.";
+        }
+
+        private static List<AnswerItem> Sorted(IEnumerable<AnswerItem> items) => items
+            .OrderBy(i => i.Polarity == "positive" ? 0 : 1)
+            .ThenBy(i => i.Inferred)
+            .ThenByDescending(i => i.Confidence)
+            .ThenBy(i => i.Name, StringComparer.Ordinal)
+            .ToList();
+
+        /// <summary>An answer to one unknown, with the solution it came from and the edges that must hold for it.</summary>
+        private sealed record Found(AnswerItem Item, List<SemanticEdge> Edges);
+
+        /// <summary>
+        /// Answers to a typed unknown ("which dog", "what animal", "what color"), cleaned up:
+        ///   - the asked kind itself is no answer when something more specific was found ("which dog" → Rex, not dog);
+        ///   - of two kinds one above the other, only the lower (what animal is Rex → dog, not mammal);
+        ///   - "what kind of": an individual answers with its nearest kind below the asked one (Rex → poodle);
+        ///   - a value read from a word's prime gives way to the word ("huge" rather than "very big" from the same sentence).
+        /// </summary>
+        private async Task<List<Found>> RefineAsync(Term unknown, List<Found> found)
+        {
+            var kind = unknown.Type!;
+            if (found.Any(f => f.Item.NodeId != kind)) found = found.Where(f => f.Item.NodeId != kind).ToList();
+
+            if (unknown.KindOf)
+            {
+                var kinds = new List<Found>();
+                foreach (var f in found)
+                {
+                    if (await IsKindAsync(f.Item.NodeId))
+                    {
+                        kinds.Add(f);
+                        continue;
+                    }
+                    Step? nearest = null;
+                    foreach (var step in await SupertypesAsync(f.Item.NodeId))
+                    {
+                        if (step.Node == kind || Placeholders.Contains(step.Node) || await IsAAsync(step.Node, kind) == null) continue;
+                        nearest = step;
+                        break;
+                    }
+                    if (nearest == null || kinds.Any(k => k.Item.NodeId == nearest.Node)) continue;
+                    var evidence = await RenderAsync(Support(nearest.Path, "type"));
+                    f.Item.NodeId = nearest.Node;
+                    f.Item.Name = await NameAsync(nearest.Node);
+                    f.Item.Evidence = f.Item.Evidence.Concat(evidence).DistinctBy(e => e.EdgeId).ToList();
+                    var edges = f.Edges.Concat(nearest.Path).ToList();
+                    f.Item.Confidence = Combined(edges);
+                    kinds.Add(f with { Edges = edges });
+                }
+                found = kinds;
+            }
+
+            var keep = new List<Found>();
+            foreach (var f in found)
+            {
+                var node = f.Item.NodeId;
+                var shadowed = false;
+                foreach (var other in found.Where(o => o.Item.NodeId != node))
+                {
+                    // A kind above another answer is less specific
+                    if (await IsKindAsync(node) && await IsKindAsync(other.Item.NodeId) && await IsAAsync(other.Item.NodeId, node) != null) shadowed = true;
+                    // big, read from huge
+                    if (Lexicon.AdjectivePrimes.TryGetValue(other.Item.NodeId, out var prime) && prime.Prime == node) shadowed = true;
+                }
+                if (!shadowed) keep.Add(f);
+            }
+            return keep;
+        }
+
+        /// <summary>
+        /// "How many": each answer counts as its QUANTITY (two cats, four legs), else one for an individual. The QUANTITY
+        /// of a kind must come from the sentence that matched ("Dogs have four legs"), since a kind's number belongs to
+        /// what it was counted with. Several answers add up; any without a known number make the total "at least".
+        /// A denial with nothing found ("Dustin does not have a car") answers none.
+        /// </summary>
+        private async Task CountAsync(Answer answer, Term unknown, List<Found> found, List<Solution> solutions)
+        {
+            var total = 0;
+            var exact = true;
+            var edges = new List<SemanticEdge>();
+            foreach (var f in found)
+            {
+                edges.AddRange(f.Edges);
+                var assertions = f.Edges.SelectMany(AssertionKeys).ToHashSet(StringComparer.Ordinal);
+                var generic = await IsKindAsync(f.Item.NodeId);
+                var quantity = (await OutAsync(f.Item.NodeId))
+                    .Where(e => RelationType.Parse(e.Type) is { Core: "QUANTITY" } t && Classify(t.Wrappers, Array.Empty<string>()) == Polarity.Positive)
+                    .Select(e => (Edge: e, Same: AssertionKeys(e).Any(assertions.Contains)))
+                    .Where(q => q.Same || !generic)
+                    .OrderByDescending(q => q.Same)
+                    .ThenBy(q => q.Edge.Id, StringComparer.Ordinal)
+                    .Select(q => q.Edge)
+                    .FirstOrDefault();
+
+                if (quantity != null)
+                {
+                    f.Item.Quantity = await NameAsync(quantity.ToNodeId);
+                    f.Item.Evidence = f.Item.Evidence.Concat(await RenderAsync(new[] { new Proof(quantity, "quantity", Polarity.Positive) })).ToList();
+                    f.Item.Confidence = Combined(f.Edges.Append(quantity));
+                    edges.Add(quantity);
+                }
+                else if (!generic) f.Item.Quantity = "one";
+
+                if (f.Item.Quantity != null && NumberValue(f.Item.Quantity) is { } n) total += n;
+                else
+                {
+                    exact = false;
+                    total += 1;
+                }
+            }
+
+            answer.Items = Sorted(found.Select(f => f.Item));
+            answer.Evidence = answer.Items.SelectMany(i => i.Evidence).DistinctBy(e => e.EdgeId).ToList();
+            if (found.Count == 0)
+            {
+                var denial = solutions.Where(s => s.Verdict == Verdicts.No && s.Bindings.ContainsKey(unknown.Id)).OrderByDescending(s => s.Confidence).FirstOrDefault();
+                if (denial == null)
+                {
+                    answer.Text = "Unknown.";
+                    return;
+                }
+                answer.Verdict = Verdicts.Answered;
+                answer.Count = 0;
+                answer.Confidence = denial.Confidence;
+                answer.Evidence = await RenderAsync(denial.Deciding.SelectMany(o => o.Claims).SelectMany(c => c.Proofs));
+                answer.Text = "none";
+                return;
+            }
+
+            answer.Verdict = Verdicts.Answered;
+            answer.Confidence = Combined(edges);
+            var names = found.Count > 1 ? $" ({string.Join(", ", answer.Items.Select(i => i.Name))})" : string.Empty;
+            if (exact)
+            {
+                answer.Count = total;
+                answer.Text = NumberWord(total) + names;
+            }
+            else answer.Text = found.Count == 1 ? answer.Items[0].Quantity ?? "some" : $"at least {NumberWord(total)}{names}";
+        }
+
+        private static int? NumberValue(string word) =>
+            Lexicon.Numbers.TryGetValue(word, out var n) ? n : int.TryParse(word, out var digits) ? digits : null;
+
+        private static string NumberWord(int n) =>
+            Lexicon.Numbers.FirstOrDefault(p => p.Value == n).Key ?? n.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        /// <summary>Stories a claim was read in: the story itself for an event, the asserting clause for a relation.</summary>
+        private static IEnumerable<string> StoriesOf(Claim claim)
+        {
+            if (claim.Proof.Edge.Type == "EVENT" && IsStory(claim.Proof.Edge.FromNodeId)) yield return claim.Proof.Edge.FromNodeId;
+            foreach (var source in claim.Proof.Edge.Sources)
+            {
+                if (source.Provenance?.ParseNodeId is { } story && IsStory(story)) yield return story;
+            }
+        }
+
+        private async Task<List<AnswerItem>> TimesAsync(List<string> stories)
+        {
+            var items = new List<AnswerItem>();
+            var relative = new List<AnswerItem>();
+            foreach (var story in stories)
+            {
+                foreach (var edge in await OutAsync(story))
+                {
+                    if (edge.Type is "TIME" or "WHEN" or "DURATION" && edge.ToNodeId != "now")
+                        items.Add(await ItemAsync(edge, edge.ToNodeId, await NameAsync(edge.ToNodeId)));
+                    else if (edge.Type is "BEFORE" or "AFTER" && edge.ToNodeId == "now")
+                        relative.Add(await ItemAsync(edge, edge.ToNodeId, edge.Type == "BEFORE" ? "before now" : "after now"));
+                }
+            }
+            return (items.Count > 0 ? items : relative).DistinctBy(i => i.Name).ToList();
+        }
+
+        private async Task<List<AnswerItem>> CausesAsync(List<string> stories)
+        {
+            var items = new List<AnswerItem>();
+            foreach (var story in stories)
+            {
+                foreach (var edge in (await OutAsync(story)).Where(e => e.Type == "BECAUSE"))
+                    items.Add(await ItemAsync(edge, edge.ToNodeId, IsStory(edge.ToNodeId) ? await DescribeStoryAsync(edge.ToNodeId) : await DescribeAsync(edge.ToNodeId)));
+            }
+            return items.DistinctBy(i => i.Name).ToList();
+        }
+
+        private async Task<List<AnswerItem>> PlacesAsync(List<string> stories)
+        {
+            var items = new List<AnswerItem>();
+            foreach (var story in stories)
+            {
+                foreach (var edge in (await OutAsync(story)).Where(e => e.Type is "LOCATION" or "WHERE"))
+                    items.Add(await ItemAsync(edge, edge.ToNodeId, await DescribeAsync(edge.ToNodeId)));
+            }
+            return items.DistinctBy(i => i.NodeId).ToList();
+        }
+
+        private async Task<AnswerItem> ItemAsync(SemanticEdge edge, string node, string name)
+        {
+            var item = new AnswerItem
+            {
+                NodeId = node,
+                Name = name,
+                Relation = edge.Type,
+                Confidence = edge.Confidence,
+                Evidence = await RenderAsync(new[] { new Proof(edge, "story", Polarity.Positive) })
+            };
+            _itemEdges[item] = edge;
+            return item;
+        }
+
+        // ------------------------------------------------------------------ solving
+
+        private async Task SolveAsync(List<Goal> goals, int index, Dictionary<string, string> bindings, List<(Goal, Outcome)> outcomes,
+            List<Solution> solutions)
+        {
+            if (solutions.Count >= MaxSolutions) return;
+            if (index == goals.Count)
+            {
+                solutions.Add(new Solution(new Dictionary<string, string>(bindings, StringComparer.Ordinal), outcomes.ToList()));
+                return;
+            }
+
+            var goal = goals[index];
+            var matches = goal switch
+            {
+                RelationGoal relation => await MatchRelationAsync(relation, bindings),
+                StoryGoal story => await MatchStoryAsync(story, bindings),
+                _ => new List<(Dictionary<string, string>, Outcome)>()
+            };
+            if (matches.Count == 0) matches.Add((new Dictionary<string, string>(), Outcome.Unknown()));
+
+            foreach (var (added, outcome) in matches)
+            {
+                foreach (var (key, value) in added) bindings[key] = value;
+                outcomes.Add((goal, outcome));
+                await SolveAsync(goals, index + 1, bindings, outcomes, solutions);
+                outcomes.RemoveAt(outcomes.Count - 1);
+                foreach (var key in added.Keys) bindings.Remove(key);
+            }
+        }
+
+        private static string? Bound(Term term, Dictionary<string, string> bindings) =>
+            term.IsVar ? bindings.GetValueOrDefault(term.Id) : term.Id;
+
+        private async Task<List<(Dictionary<string, string>, Outcome)>> MatchRelationAsync(RelationGoal goal, Dictionary<string, string> bindings)
+        {
+            var from = Bound(goal.From, bindings);
+            var to = Bound(goal.To, bindings);
+            if (from != null && to != null) return new() { (new Dictionary<string, string>(), await GroundAsync(goal, from, to)) };
+            if (from != null) return await ForwardAsync(goal, from);
+            if (to != null) return await BackwardAsync(goal, to);
+
+            // Neither end known: start from the members of a kind-typed unknown ("Is a dog brown?")
+            var anchor = goal.From.Type != null ? goal.From : goal.To.Type != null ? goal.To : null;
+            if (anchor == null) return new();
+            var results = new List<(Dictionary<string, string>, Outcome)>();
+            foreach (var member in await MembersAsync(anchor.Type!))
+            {
+                var extended = new Dictionary<string, string>(bindings, StringComparer.Ordinal) { [anchor.Id] = member.Node };
+                foreach (var (added, outcome) in await MatchRelationAsync(goal, extended))
+                {
+                    added[anchor.Id] = member.Node;
+                    results.Add((added, WithSupport(outcome, member.Path, "type")));
+                }
+            }
+            return results;
+        }
+
+        private static Outcome WithSupport(Outcome outcome, IReadOnlyList<SemanticEdge> path, string rule) =>
+            path.Count == 0 || outcome.Polarity == null ? outcome
+            : new Outcome
+            {
+                Polarity = outcome.Polarity,
+                Level = outcome.Level,
+                Context = outcome.Context,
+                Claims = outcome.Claims.Select(c => c with { Support = c.Support.Concat(Support(path, rule)).ToList() }).ToList()
+            };
+
+        /// <summary>Both ends known: the most specific level of the subject (itself, then its kinds) with evidence decides.</summary>
+        /// <param name="inScope">When set, only these edges count (a kind's numbers, scoped to the sentence they came from).</param>
+        private async Task<Outcome> GroundAsync(RelationGoal goal, string from, string to, Func<SemanticEdge, bool>? inScope = null)
+        {
+            if (goal.IsHierarchy) return await HierarchyAsync(goal, from, to);
+
+            var context = new List<Proof>();
+            var claims = new List<(int Level, Claim Claim)>();
+            var levels = goal.IsPlace ? new List<Step> { new(from, 0, new List<SemanticEdge>()) } : await LevelsAsync(from);
+            foreach (var step in levels)
+            {
+                var generic = await IsKindAsync(step.Node);
+                foreach (var edge in await OutAsync(step.Node))
+                {
+                    var type = RelationType.Parse(edge.Type);
+                    if (!goal.Matches(type.Core) || inScope != null && !inScope(edge)) continue;
+                    var target = await TargetAsync(goal, type.Core, edge.ToNodeId, to, generic);
+                    if (target == null) continue;
+                    var polarity = Classify(type.Wrappers, goal.Operators);
+                    if (polarity == null) continue;
+                    if (target.Value.Flip) polarity = Flip(polarity.Value);
+                    var level = step.Distance + target.Value.Level;
+                    var proof = new Proof(edge, level > 0 ? "inherited" : target.Value.Rule, polarity.Value);
+                    if (polarity == Polarity.Reported)
+                    {
+                        context.Add(proof);
+                        continue;
+                    }
+                    claims.Add((level, new Claim(proof, Support(step.Path, "type").Concat(Support(target.Value.Path, target.Value.Rule)).ToList(), type.Core)));
+                }
+            }
+            // Stronger evidence first, about the asked value or another on its scale; weak evidence only when there is none
+            var weak = claims.Where(c => Weak(c.Claim)).ToList();
+            if ((MostSpecific(claims.Where(c => !Weak(c.Claim)), context)
+                 ?? await OtherValueAsync(goal, levels, to, context, inScope, c => !Weak(c))) is { } outcome)
+                return Outweigh(outcome, weak.Select(c => c.Claim));
+            return MostSpecific(weak, context)
+                ?? await OtherValueAsync(goal, levels, to, context, inScope, Weak)
+                ?? Outcome.Unknown(context);
+        }
+
+        /// <summary>
+        /// Values on one scale exclude each other: hair that is brown is not black, legs that number four do not number
+        /// three. Only read when nothing bears on the asked value itself, from the most specific level that states
+        /// another value outright, and only for a plain or negated goal (brown hair says nothing about what it can be).
+        /// </summary>
+        /// <param name="accept">Which claims may count: the stronger ones, or (when there are none) the weak ones.</param>
+        private async Task<Outcome?> OtherValueAsync(RelationGoal goal, List<Step> levels, string asked, List<Proof> context,
+            Func<SemanticEdge, bool>? inScope, Func<Claim, bool> accept)
+        {
+            if (goal.Core is not ("DESCRIPTOR" or "QUANTITY")) return null;
+            var operators = goal.Operators.Where(o => !Neutral.Contains(o)).ToList();
+            if (operators.Any(o => o != "NOT")) return null;
+            // The other value holds, so the asked one does not (and "not black" does)
+            var polarity = operators.Contains("NOT") ? Polarity.Positive : Polarity.Negative;
+            var askedName = await NameAsync(asked);
+            foreach (var step in levels)
+            {
+                var claims = new List<Claim>();
+                foreach (var edge in await OutAsync(step.Node))
+                {
+                    var type = RelationType.Parse(edge.Type);
+                    if (type.Core != goal.Core || edge.ToNodeId == asked || !Asserted(edge) || inScope != null && !inScope(edge)) continue;
+                    if (type.Wrappers.Any(w => !Neutral.Contains(w))) continue;
+                    if (!Excludes(goal.Core, askedName, await NameAsync(edge.ToNodeId))) continue;
+                    var claim = new Claim(new Proof(edge, "other-value", polarity), Support(step.Path, "type").ToList(), goal.Core);
+                    if (accept(claim)) claims.Add(claim);
+                }
+                if (claims.Count > 0) return new Outcome { Polarity = polarity, Level = step.Distance, Claims = claims, Context = context };
+            }
+            return null;
+        }
+
+        /// <summary>Two values that cannot both hold of one thing: different numbers, or different words on a shared scale.</summary>
+        private static bool Excludes(string core, string asked, string other)
+        {
+            if (core == "QUANTITY") return NumberValue(asked) is { } a && NumberValue(other) is { } b && a != b;
+            if (AdjectiveMeaning(asked) == AdjectiveMeaning(other)) return false;
+            return Lexicon.AdjectiveDimensions(asked).Intersect(Lexicon.AdjectiveDimensions(other)).Any();
+        }
+
+        /// <summary>
+        /// A kind's number belongs to the sentence that gave it: "Dogs have four legs" and "Spiders have eight legs" both
+        /// number the kind leg. So a QUANTITY on a kind that the solution's other goals also mention only counts when it
+        /// was asserted together with what matched them ("Do dogs have eight legs?" is no, not yes).
+        /// </summary>
+        private async Task<List<Solution>> ScopeQuantitiesAsync(List<Solution> solutions)
+        {
+            var scoped = new List<Solution>();
+            foreach (var solution in solutions)
+            {
+                var outcomes = solution.Outcomes.ToList();
+                for (var i = 0; i < outcomes.Count; i++)
+                {
+                    if (outcomes[i].Goal is not RelationGoal { Core: "QUANTITY" } goal) continue;
+                    var from = Bound(goal.From, solution.Bindings);
+                    var to = Bound(goal.To, solution.Bindings);
+                    if (from == null || to == null || !await IsKindAsync(from)) continue;
+                    var others = outcomes.Where((_, j) => j != i).ToList();
+                    if (!others.Any(o => o.Goal.Terms.Any(t => Bound(t, solution.Bindings) == from))) continue;
+                    var anchors = others
+                        .SelectMany(o => o.Outcome.Claims).SelectMany(c => c.Edges)
+                        .Where(e => e.FromNodeId == from || e.ToNodeId == from)
+                        .SelectMany(AssertionKeys)
+                        .ToHashSet(StringComparer.Ordinal);
+                    outcomes[i] = (goal, await GroundAsync(goal, from, to, e => AssertionKeys(e).Any(anchors.Contains)));
+                }
+                scoped.Add(new Solution(solution.Bindings, outcomes));
+            }
+            return scoped;
+        }
+
+        /// <summary>
+        /// Does the edge's target answer for the asked node: itself, the same meaning, a member of the asked kind, a place
+        /// inside it — or, for a statement about kinds ("legs are part of dogs"), a kind the asked node belongs to.
+        /// Level counts the kind steps taken on the object side.
+        /// </summary>
+        private async Task<(string Rule, bool Flip, List<SemanticEdge> Path, int Level)?> TargetAsync(RelationGoal goal, string edgeCore, string target,
+            string asked, bool genericSubject)
+        {
+            if (target == asked) return ("direct", false, new List<SemanticEdge>(), 0);
+            if (goal.Core == "DESCRIPTOR" && edgeCore == "DESCRIPTOR")
+            {
+                var (a, aNot) = AdjectiveMeaning(target);
+                var (b, bNot) = AdjectiveMeaning(asked);
+                if (a == b && aNot == bNot) return ("same-meaning", false, new List<SemanticEdge>(), 0);
+                if (a == b || OppositePrimes.GetValueOrDefault(a) == b && aNot == bNot) return ("opposite", true, new List<SemanticEdge>(), 0);
+            }
+            if (goal.IsPlace && (await ContainersAsync(target)).FirstOrDefault(c => c.Node == asked) is { } container)
+                return ("contained", false, container.Path, 0);
+            if (goal.Downward && await IsKindAsync(asked) && await IsAAsync(target, asked) is { Count: > 0 } down)
+                return ("instance-of", false, down, 0);
+            if (genericSubject && !goal.IsPlace && await IsKindAsync(target) && await IsAAsync(asked, target) is { Count: > 0 } up)
+                return ("type", false, up, up.Count);
+            return null;
+        }
+
+        private static (string Prime, bool Negated) AdjectiveMeaning(string adjective) =>
+            Lexicon.AdjectivePrimes.TryGetValue(adjective, out var p) ? (p.Prime, p.Intensity == "NOT") : (adjective, false);
+
+        /// <summary>IS / KIND questions: a positive chain up the hierarchy, or a denial of the asked kind (or a kind above it).</summary>
+        private async Task<Outcome> HierarchyAsync(RelationGoal goal, string from, string to)
+        {
+            var negated = goal.Operators.Contains("NOT");
+            var asked = goal.Operators.Where(o => o != "NOT").ToList();
+            var context = new List<Proof>();
+            var claims = new List<(int Level, Claim Claim)>();
+
+            var path = await IsAAsync(from, to);
+            if (path is { Count: > 0 } && Classify(Array.Empty<string>(), asked) == Polarity.Positive)
+            {
+                claims.Add((0, new Claim(new Proof(path[^1], path.Count > 1 ? "subsumption" : "direct", negated ? Polarity.Negative : Polarity.Positive),
+                    Support(path.Take(path.Count - 1), "subsumption").ToList())));
+            }
+
+            // "Dogs are not cats" denies cat for every dog; denying animal denies every kind of animal
+            var covering = new HashSet<string>((await SupertypesAsync(to)).Select(s => s.Node).Append(to), StringComparer.Ordinal);
+            foreach (var step in await LevelsAsync(from))
+            {
+                foreach (var edge in await OutAsync(step.Node))
+                {
+                    var type = RelationType.Parse(edge.Type);
+                    if (!Hierarchy.Contains(type.Core)) continue;
+                    var polarity = Classify(type.Wrappers, asked);
+                    if (polarity is null or Polarity.Positive) continue;
+                    if (!(edge.ToNodeId == to || polarity == Polarity.Negative && covering.Contains(edge.ToNodeId))) continue;
+                    if (negated) polarity = Flip(polarity.Value);
+                    var proof = new Proof(edge, step.Distance > 0 ? "inherited" : "direct", polarity.Value);
+                    if (polarity == Polarity.Reported)
+                    {
+                        context.Add(proof);
+                        continue;
+                    }
+                    claims.Add((step.Distance, new Claim(proof, Support(step.Path, "type").ToList())));
+                }
+            }
+
+            return DecideLevels(claims, context) ?? Outcome.Unknown(context);
+        }
+
+        /// <summary>Subject known, object unknown: what does Dustin have, what is Sundance, where is Rex.</summary>
+        private async Task<List<(Dictionary<string, string>, Outcome)>> ForwardAsync(RelationGoal goal, string from)
+        {
+            var unknown = goal.To;
+            // Every level is kept: a weak claim at the most specific level must not hide stronger evidence further up
+            var found = new SortedDictionary<string, List<(int Level, Claim Claim)>>(StringComparer.Ordinal);
+            void Add(string candidate, int level, Claim claim)
+            {
+                if (!found.TryGetValue(candidate, out var claims)) found[candidate] = claims = new List<(int Level, Claim Claim)>();
+                claims.Add((level, claim));
+            }
+
+            if (goal.IsHierarchy)
+            {
+                if (goal.Operators.Count > 0) return new();
+                foreach (var step in await SupertypesAsync(from))
+                {
+                    if (Placeholders.Contains(step.Node) || unknown.Type != null && await IsAAsync(step.Node, unknown.Type) == null) continue;
+                    Add(step.Node, step.Path.Count - 1, new Claim(new Proof(step.Path[^1], step.Path.Count > 1 ? "subsumption" : "direct", Polarity.Positive),
+                        Support(step.Path.Take(step.Path.Count - 1), "subsumption").ToList()));
+                }
+            }
+            else
+            {
+                var levels = goal.IsPlace ? new List<Step> { new(from, 0, new List<SemanticEdge>()) } : await LevelsAsync(from);
+                foreach (var step in levels)
+                {
+                    foreach (var edge in await OutAsync(step.Node))
+                    {
+                        var type = RelationType.Parse(edge.Type);
+                        if (!goal.Matches(type.Core)) continue;
+                        var candidate = edge.ToNodeId;
+                        if (IsStory(candidate) || Placeholders.Contains(candidate)) continue;
+                        var typePath = unknown.Type == null ? new List<SemanticEdge>() : await IsAAsync(candidate, unknown.Type);
+                        if (typePath == null) continue;
+                        var polarity = Classify(type.Wrappers, goal.Operators);
+                        if (polarity is null or Polarity.Reported) continue;
+                        Add(candidate, step.Distance, new Claim(new Proof(edge, step.Distance > 0 ? "inherited" : "direct", polarity.Value),
+                            Support(step.Path, "type").Concat(Support(typePath, "type")).ToList(), type.Core));
+                    }
+                }
+
+                // In the garden, and the garden is in the city: also in the city
+                if (goal.IsPlace)
+                {
+                    foreach (var (place, claims) in found.ToList())
+                    {
+                        var claim = DecideLevels(claims, new List<Proof>())?.Claims.Where(c => c.Proof.Polarity == Polarity.Positive)
+                            .OrderBy(c => c.Relation == "BE_SOMEWHERE" ? 1 : 0).FirstOrDefault();
+                        if (claim == null) continue;
+                        foreach (var container in await ContainersAsync(place))
+                        {
+                            if (found.ContainsKey(container.Node)) continue;
+                            Add(container.Node, container.Distance, claim with { Support = claim.Support.Concat(Support(container.Path, "contained")).ToList() });
+                        }
+                    }
+                }
+            }
+
+            var results = new List<(Dictionary<string, string>, Outcome)>();
+            var decided = found.Select(f => (Candidate: f.Key, Outcome: DecideLevels(f.Value, new List<Proof>())))
+                .Where(d => d.Outcome != null)
+                .OrderBy(d => d.Outcome!.Level);
+            foreach (var (candidate, outcome) in decided)
+                results.Add((new Dictionary<string, string> { [unknown.Id] = candidate }, outcome!));
+            // The kind itself: "Does Dustin have a car?" ← "Dustin does not have a car."
+            if (unknown.Type != null && !found.ContainsKey(unknown.Type) && await GroundAsync(goal, from, unknown.Type) is { Polarity: not null } kindOutcome)
+                results.Add((new Dictionary<string, string> { [unknown.Id] = unknown.Type }, kindOutcome));
+            return results;
+        }
+
+        /// <summary>Object known, subject unknown: who has a dog, who chased the cat, what is an animal.</summary>
+        private async Task<List<(Dictionary<string, string>, Outcome)>> BackwardAsync(RelationGoal goal, string to)
+        {
+            var unknown = goal.From;
+            var found = new SortedDictionary<string, List<Claim>>(StringComparer.Ordinal);
+            void Add(string candidate, Claim claim)
+            {
+                if (!found.TryGetValue(candidate, out var claims)) found[candidate] = claims = new List<Claim>();
+                claims.Add(claim);
+            }
+
+            if (goal.IsHierarchy)
+            {
+                if (goal.Operators.Count > 0) return new();
+                foreach (var step in await SubtypesAsync(to))
+                {
+                    if (Placeholders.Contains(step.Node) || unknown.Type != null && await IsAAsync(step.Node, unknown.Type) == null) continue;
+                    Add(step.Node, new Claim(new Proof(step.Path[0], step.Path.Count > 1 ? "subsumption" : "direct", Polarity.Positive),
+                        Support(step.Path.Skip(1), "subsumption").ToList()));
+                }
+            }
+            else
+            {
+                var targets = new List<Step> { new(to, 0, new List<SemanticEdge>()) };
+                if (goal.Downward && await IsKindAsync(to)) targets.AddRange(await SubtypesAsync(to));
+                foreach (var target in targets)
+                {
+                    foreach (var edge in await InAsync(target.Node))
+                    {
+                        var type = RelationType.Parse(edge.Type);
+                        if (!goal.Matches(type.Core)) continue;
+                        var candidate = edge.FromNodeId;
+                        if (IsStory(candidate) || Placeholders.Contains(candidate)) continue;
+                        var typePath = unknown.Type == null ? new List<SemanticEdge>() : await IsAAsync(candidate, unknown.Type);
+                        if (typePath == null) continue;
+                        var polarity = Classify(type.Wrappers, goal.Operators);
+                        if (polarity is null or Polarity.Reported) continue;
+                        Add(candidate, new Claim(new Proof(edge, target.Distance > 0 ? "instance-of" : "direct", polarity.Value),
+                            Support(target.Path, "instance-of").Concat(Support(typePath, "type")).ToList(), type.Core));
+                    }
+                }
+            }
+
+            var results = new List<(Dictionary<string, string>, Outcome)>();
+            foreach (var (candidate, claims) in found)
+            {
+                if (DecideLevels(claims.Select(c => (0, c)), new List<Proof>()) is { } outcome)
+                    results.Add((new Dictionary<string, string> { [unknown.Id] = candidate }, outcome));
+            }
+            if (unknown.Type != null && !found.ContainsKey(unknown.Type) && await GroundAsync(goal, unknown.Type, to) is { Polarity: not null } kindOutcome)
+                results.Add((new Dictionary<string, string> { [unknown.Id] = unknown.Type }, kindOutcome));
+            return results;
+        }
+
+        /// <summary>
+        /// Events: stored stories with the asked event whose roles fit. An actor may be a kind the asked actor belongs
+        /// to (birds can fly → Tweety can fly); the most specific actor level with evidence decides, as for relations.
+        /// </summary>
+        private async Task<List<(Dictionary<string, string>, Outcome)>> MatchStoryAsync(StoryGoal goal, Dictionary<string, string> bindings)
+        {
+            // Every actor level is kept, so stronger evidence about a kind can outweigh a weak claim about the individual
+            var groups = new SortedDictionary<string, (Dictionary<string, string> Added, List<(int Level, Claim Claim)> Claims, List<Proof> Context)>(StringComparer.Ordinal);
+            foreach (var eventEdge in (await InAsync(goal.Event)).Where(e => e.Type == "EVENT" && IsStory(e.FromNodeId)))
+            {
+                var operators = eventEdge.Metadata.TryGetValue("operators", out var ops)
+                    ? ops.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    : Array.Empty<string>();
+                var polarity = Classify(operators, goal.Operators);
+                if (polarity == null) continue;
+                var roleEdges = (await OutAsync(eventEdge.FromNodeId)).Where(e => StoryRoles.Contains(e.Type)).ToList();
+
+                foreach (var match in await MatchRolesAsync(goal.Roles, 0, roleEdges, bindings, new Dictionary<string, string>(StringComparer.Ordinal), new List<Proof>(), 0))
+                {
+                    var key = string.Join("|", match.Added.OrderBy(a => a.Key, StringComparer.Ordinal).Select(a => $"{a.Key}={a.Value}"));
+                    if (!groups.TryGetValue(key, out var group)) groups[key] = group = (match.Added, new List<(int Level, Claim Claim)>(), new List<Proof>());
+                    var proof = new Proof(eventEdge, match.Level > 0 ? "inherited" : "story", polarity.Value);
+                    if (polarity == Polarity.Reported)
+                    {
+                        group.Context.Add(proof);
+                        continue;
+                    }
+                    group.Claims.Add((match.Level, new Claim(proof, match.Support)));
+                }
+            }
+
+            return groups.Values
+                .Select(g => (g.Added, DecideLevels(g.Claims, g.Context) ?? Outcome.Unknown(g.Context)))
+                .ToList();
+        }
+
+        private async Task<List<RoleMatch>> MatchRolesAsync(List<(string Role, Term Term)> roles, int index, List<SemanticEdge> roleEdges,
+            Dictionary<string, string> bindings, Dictionary<string, string> added, List<Proof> support, int level)
+        {
+            if (index == roles.Count) return new List<RoleMatch> { new(new Dictionary<string, string>(added, StringComparer.Ordinal), support.ToList(), level) };
+
+            var (role, term) = roles[index];
+            var edges = roleEdges.Where(e => e.Type == role).ToList();
+            var results = new List<RoleMatch>();
+            var bound = term.IsVar ? added.GetValueOrDefault(term.Id) ?? bindings.GetValueOrDefault(term.Id) : term.Id;
+
+            if (bound != null)
+            {
+                (SemanticEdge Edge, List<SemanticEdge> Path, int Level, string Rule)? best = null;
+                foreach (var edge in edges)
+                {
+                    if (edge.ToNodeId == bound)
+                    {
+                        best = (edge, new List<SemanticEdge>(), 0, "story");
+                        break;
+                    }
+                    if (role == "ACTOR" && await IsAAsync(bound, edge.ToNodeId) is { Count: > 0 } up)
+                    {
+                        if (best == null || up.Count < best.Value.Level) best = (edge, up, up.Count, "type");
+                    }
+                    else if (role != "ACTOR" && best == null && await IsKindAsync(bound) && await IsAAsync(edge.ToNodeId, bound) is { Count: > 0 } down)
+                    {
+                        best = (edge, down, 0, "instance-of");
+                    }
+                }
+                if (best == null) return results;
+                var next = support.Append(new Proof(best.Value.Edge, "story", Polarity.Positive)).Concat(Support(best.Value.Path, best.Value.Rule)).ToList();
+                return await MatchRolesAsync(roles, index + 1, roleEdges, bindings, added, next, Math.Max(level, best.Value.Level));
+            }
+
+            foreach (var edge in edges)
+            {
+                var candidate = edge.ToNodeId;
+                if (IsStory(candidate) || Placeholders.Contains(candidate)) continue;
+                var typePath = term.Type == null ? new List<SemanticEdge>() : await IsAAsync(candidate, term.Type);
+                if (typePath == null) continue;
+                var nextAdded = new Dictionary<string, string>(added, StringComparer.Ordinal) { [term.Id] = candidate };
+                var nextSupport = support.Append(new Proof(edge, "story", Polarity.Positive)).Concat(Support(typePath, "type")).ToList();
+                results.AddRange(await MatchRolesAsync(roles, index + 1, roleEdges, bindings, nextAdded, nextSupport, level));
+            }
+            return results;
+        }
+
+        // ------------------------------------------------------------------ graph
+
+        private async Task<IReadOnlyList<SemanticEdge>> EdgesAsync(string node)
+        {
+            if (!_edges.TryGetValue(node, out var edges)) _edges[node] = edges = await _repository.GetEdgesForNodeAsync(node);
+            return edges;
+        }
+
+        private async Task<IEnumerable<SemanticEdge>> OutAsync(string node) =>
+            (await EdgesAsync(node)).Where(e => e.FromNodeId == node && Asserted(e));
+
+        private async Task<IEnumerable<SemanticEdge>> InAsync(string node) =>
+            (await EdgesAsync(node)).Where(e => e.ToNodeId == node && Asserted(e));
+
+        private async Task<SemanticNode?> NodeAsync(string id)
+        {
+            if (!_nodes.TryGetValue(id, out var node)) _nodes[id] = node = await _repository.GetNodeAsync(id);
+            return node;
+        }
+
+        private async Task<bool> IsKindAsync(string id)
+        {
+            if (IsStory(id) || id.Contains('#')) return false;
+            var node = await NodeAsync(id);
+            return node == null || node.Scope == EdgeScope.Typical;
+        }
+
+        private static bool IsPlainHierarchy(SemanticEdge edge)
+        {
+            var type = RelationType.Parse(edge.Type);
+            return Hierarchy.Contains(type.Core) && Classify(type.Wrappers, Array.Empty<string>()) == Polarity.Positive;
+        }
+
+        /// <summary>The thing itself, then every kind above it, nearest first.</summary>
+        private async Task<List<Step>> LevelsAsync(string node) =>
+            new List<Step> { new(node, 0, new List<SemanticEdge>()) }.Concat(await SupertypesAsync(node)).ToList();
+
+        private async Task<List<Step>> MembersAsync(string kind) =>
+            new List<Step> { new(kind, 0, new List<SemanticEdge>()) }.Concat(await SubtypesAsync(kind)).ToList();
+
+        private Task<List<Step>> SupertypesAsync(string node) => ClosureAsync(node, _supertypes, outgoing: true, IsPlainHierarchy);
+
+        private Task<List<Step>> SubtypesAsync(string kind) => ClosureAsync(kind, _subtypes, outgoing: false, IsPlainHierarchy);
+
+        private Task<List<Step>> ContainersAsync(string place) =>
+            ClosureAsync(place, _containers, outgoing: true, e => RelationType.Parse(e.Type) is { Core: "INSIDE" } t && Classify(t.Wrappers, Array.Empty<string>()) == Polarity.Positive);
+
+        /// <summary>Breadth-first closure over asserted edges; each step's path runs upward (from the lower node to the higher).</summary>
+        private async Task<List<Step>> ClosureAsync(string start, Dictionary<string, List<Step>> cache, bool outgoing, Func<SemanticEdge, bool> follow)
+        {
+            if (cache.TryGetValue(start, out var cached)) return cached;
+            var result = new List<Step>();
+            var seen = new HashSet<string>(StringComparer.Ordinal) { start };
+            var frontier = new List<Step> { new(start, 0, new List<SemanticEdge>()) };
+            while (frontier.Count > 0 && result.Count < MaxClosure)
+            {
+                var next = new List<Step>();
+                foreach (var step in frontier.Where(s => s.Distance < MaxDepth))
+                {
+                    foreach (var edge in outgoing ? await OutAsync(step.Node) : await InAsync(step.Node))
+                    {
+                        var other = outgoing ? edge.ToNodeId : edge.FromNodeId;
+                        if (!follow(edge) || IsStory(other) || !seen.Add(other)) continue;
+                        var path = outgoing ? step.Path.Append(edge).ToList() : step.Path.Prepend(edge).ToList();
+                        var reached = new Step(other, step.Distance + 1, path);
+                        result.Add(reached);
+                        next.Add(reached);
+                    }
+                }
+                frontier = next;
+            }
+            cache[start] = result;
+            return result;
+        }
+
+        private async Task<List<SemanticEdge>?> IsAAsync(string node, string kind) =>
+            node == kind ? new List<SemanticEdge>() : (await SupertypesAsync(node)).FirstOrDefault(s => s.Node == kind)?.Path;
+
+        // ------------------------------------------------------------------ rendering
+
+        private async Task<string> NameAsync(string id) => (await NodeAsync(id))?.Name is { Length: > 0 } name ? name : id;
+
+        /// <summary>A node as an answer: referents carry their descriptors ("brown hair"), so they can be told apart.</summary>
+        private async Task<string> DescribeAsync(string id)
+        {
+            var name = await NameAsync(id);
+            if (!id.Contains('#')) return name;
+            var descriptors = new List<string>();
+            foreach (var edge in (await OutAsync(id)).Where(e => e.Type == "DESCRIPTOR").Take(3)) descriptors.Add(await NameAsync(edge.ToNodeId));
+            return string.Join(" ", descriptors.Append(name));
+        }
+
+        /// <summary>"cat bite Rex", "dog not be happy": a story by its roles.</summary>
+        private async Task<string> DescribeStoryAsync(string story)
+        {
+            var edges = (await OutAsync(story)).ToList();
+            async Task<string> Role(string role)
+            {
+                // One at a time: the session's caches are not shared between concurrent lookups
+                var names = new List<string>();
+                foreach (var edge in edges.Where(e => e.Type == role)) names.Add(await DescribeAsync(edge.ToNodeId));
+                return string.Join(" and ", names);
+            }
+            var eventEdge = edges.FirstOrDefault(e => e.Type == "EVENT");
+            var operators = eventEdge?.Metadata.GetValueOrDefault("operators")?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                ?? Array.Empty<string>();
+            var words = new List<string>();
+            foreach (var op in operators)
+            {
+                if (op == "NOT" && operators.Contains("CAN")) continue;
+                words.Add(op == "CAN" && operators.Contains("NOT") ? "cannot" : op.ToLowerInvariant());
+            }
+            if (eventEdge != null) words.Add(await NameAsync(eventEdge.ToNodeId));
+            var parts = new[] { await Role("ACTOR"), string.Join(" ", words), await Role("OBJECT"), await Role("ATTRIBUTE"), await Role("LOCATION") };
+            return string.Join(" ", parts.Where(p => p.Length > 0));
+        }
+
+        private async Task<List<AnswerEvidence>> RenderAsync(IEnumerable<Proof> proofs)
+        {
+            var rendered = new List<AnswerEvidence>();
+            foreach (var proof in proofs.DistinctBy(p => p.Edge.Id))
+            {
+                var edge = proof.Edge;
+                rendered.Add(new AnswerEvidence
+                {
+                    Line = $"{edge.Type}: {{{await NameAsync(edge.FromNodeId)}, {await NameAsync(edge.ToNodeId)}}}",
+                    EdgeId = edge.Id,
+                    FromNodeId = edge.FromNodeId,
+                    Type = edge.Type,
+                    ToNodeId = edge.ToNodeId,
+                    Rule = proof.Rule,
+                    Polarity = Lower(proof.Polarity),
+                    Confidence = edge.Confidence,
+                    Sources = edge.Sources.Select(s => s.SourceId).Distinct().ToList(),
+                    Note = edge.Type == "EVENT" && IsStory(edge.FromNodeId) ? await DescribeStoryAsync(edge.FromNodeId) : null
+                });
+            }
+            return rendered;
+        }
+    }
+}

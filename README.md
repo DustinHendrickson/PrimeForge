@@ -1,12 +1,204 @@
-# PrimeForge (Research Repo)
+# PrimeForge - Residential Grammar Semantic System
 
-PrimeForge is an ongoing research project exploring a deterministic alternative to LLM-only language understanding by converting natural language into an explicit **semantic meaning graph** using **Semantic Primes**, **Residential Grammar (RG) Trees**, and rule-based semantic compilation.
+PrimeForge is a deterministic, explainable C# system that parses English sentences to RG Trees, transforms them into a required JSON structure, feeds them to a semantics engine built on Prime Scripts, outputs semantic graphs to Neo4j, and exposes API endpoints for querying and LLM grounding payloads.
 
-The core goal is simple:
+## Overview
 
-**Take a sentence, parse its structure, compile its meaning into explicit relations, and store that meaning in a form that stays true over time.**
+This system provides:
+- Deterministic parsing of English sentences into syntax trees
+- Mapping to Residential Grammar (RG) Trees
+- Rule-based semantic compilation using Prime Scripts
+- Graph persistence in Neo4j with full provenance tracking
+- Query APIs for semantic facts and grounding payloads
 
-This repo currently represents the research and architecture direction, not a finished product.
+## Architecture
+
+The system consists of the following modules:
+- Normalizer/Tokenizer: Input normalization and tokenization
+- SyntaxParser: Deterministic syntax tree parsing
+- RgTreeBuilder: Maps syntax trees to RG Trees
+- PrimeScriptRepo: Repository of Prime Scripts for semantic rules
+- ScriptEngine: Evaluates Prime Scripts against RG Trees
+- SemanticCompiler: Compiles semantic triples and graphs
+- Neo4jGraphRepository: Graph persistence with MERGE/upsert logic
+- ProvenanceRecorder: Tracks rule application provenance
+- QueryService: Cypher-based query interface
+- GroundingPayloadBuilder: Builds LLM grounding payloads
+- REST API Layer: Public endpoints for processing and querying
+
+## Setup Instructions
+
+1. Ensure .NET 8.0 SDK is installed
+2. Clone the repository
+3. Restore NuGet packages: `dotnet restore`
+4. Build the solution: `dotnet build`
+5. Run tests: `dotnet test`
+6. For Neo4j integration, ensure a Neo4j instance is running (use TestContainers for testing)
+
+## Dependencies
+
+- .NET 8.0
+- Neo4j.Driver 5.14.0
+- Newtonsoft.Json 13.0.3
+- System.Text.Json 7.0.2
+- Stanford.NLP.NET 4.0.0
+- xUnit 2.4.2 (for testing)
+- TestContainers 3.4.0 (for integration tests)
+
+## Usage
+
+Start the API server (uses Neo4j at `bolt://localhost:7687`):
+```
+dotnet run --project PrimeForge.csproj
+```
+
+Without a database, keep the graph in process (nothing persists between runs):
+```
+PrimeForge__GraphStore=memory dotnet run --project PrimeForge.csproj
+```
+
+Send a POST request to `/api/parse` with a sentence to process it.
+
+Query endpoints available under `/api/query/`.
+
+## Testing
+
+Run unit tests:
+```
+dotnet test tests/PrimeForge.Tests/PrimeForge.Tests.csproj --filter Category=Unit
+```
+
+Run integration tests (set `PRIMEFORGE_NEO4J_URI`, and optionally `PRIMEFORGE_NEO4J_USER` / `PRIMEFORGE_NEO4J_PASSWORD`, to a disposable Neo4j 5 database; skipped otherwise):
+```
+dotnet test tests/PrimeForge.Tests/PrimeForge.Tests.csproj --filter Category=Integration
+```
+
+## Working with Prime Scripts
+
+All 65 NSM primes are implemented as data in [`src/PrimeScript/PrimeScripts.json`](src/PrimeScript/PrimeScripts.json)
+(inventory in `NsmPrimes.cs`). Each script declares conditions over the RG Tree, actions that write meaning, and
+example sentences with the Prime Story Storage lines they must (`expect`) and must not (`reject`) produce:
+
+```json
+{ "scriptId": "not_negation", "primeType": "NOT", "phase": 0,
+  "conditions": [ { "test": "negated" } ],
+  "actions": [ { "operator": "NOT" } ],
+  "examples": [ { "sentence": "Sundance is not a cat.", "expect": [ "NOT(IS): {Sundance, cat}" ], "reject": [ "IS: {Sundance, cat}" ] } ] }
+```
+
+- Operators (NOT, MAYBE, CAN, IF, THINK/SAY/WANT content, VERY, SOME/ALL/MANY/FEW, QUESTION) wrap relation types, so
+  negated, hypothetical, reported or asked facts are stored apart from plain facts: `THINK(NOT(IS))`.
+- What a noun phrase refers to is taken for granted, not asserted: in "Dustin's hair is not black" or "The big dog is
+  not brown" the NOT reaches the claim only (`HAS: {Dustin, hair}`, `DESCRIPTOR: {dog, big}` stay plain). Scripts that
+  read a relation off a phrase say so with `"presupposed": true`; attributive adjectives always do. A predicate
+  ("Sundance is not a great dog") or something introduced under the operator ("does not have brown hair") stays denied.
+- Prime molecules (WALK, RUN, DRINK, EAT, CUT, GIVE, TAKE, COME) live in the same file under `molecules`.
+- `dotnet test` runs every example through the full pipeline and fails if any prime lacks a script with an example.
+
+## Reading API
+
+- `POST /api/parse` — read text into the graph: `{ "sentence", "sourceId", "role": "user|llm|document|system", "conversationId" }`.
+  Role sets default source reliability (an LLM restating itself is weak evidence); a conversation id keeps referents and pronouns across messages.
+- `POST /api/parse/preview` — same pipeline, nothing written: syntax tree, RG Tree, Prime Story Storage.
+- `POST /api/sidecar/user`, `POST /api/sidecar/model` — the LLM sidecar loop, one turn at a time (see below).
+- `POST /api/query/ask` — answer questions from what has been read (see below).
+- `POST /api/query/check` — check statements against what has been read, writing nothing (see below).
+- `POST /api/query/context` — grounding context for an LLM prompt: activated concepts and facts with confidence, strength and sources.
+- `GET /api/query/about/{name}`, `associations/{name}`, `suspect`, `activate`, `POST /api/query/feedback`.
+
+## Asking Questions
+
+`POST /api/query/ask` with `{ "question", "conversationId", "reinforce" }` reads the question through the same pipeline
+(nothing is written), turns its `QUESTION(...)` facts into goals over the graph, and answers each question sentence:
+
+```
+Birds can fly. Penguins are birds. Penguins cannot fly. Pingu is a penguin. Tweety is a bird.
+
+Can Pingu fly?   → no  (0.49)  No: IS: {Pingu, penguin}; penguin cannot fly
+Can Tweety fly?  → yes (0.49)  Yes: IS: {Tweety, bird}; bird can fly
+```
+
+- Verdicts: `yes`, `no`, `maybe` (MAYBE, might), `partly` (SOME / MANY / FEW), `conflicting` (equally specific evidence
+  both ways), `unknown`; wh-questions return `answered` with `items` (who / what / where / when / why).
+- Wh-phrases ask for a typed unknown:
+
+  ```
+  Which dog does Dustin have?      → Rex, Max            (members of dog; not "dog" itself)
+  What animal is Fifi?             → poodle              (the most specific kind, not dog or animal)
+  What kind of dog does Anna have? → poodle              (an individual answers with its kind)
+  What color is Dustin's hair?     → brown               (DESCRIPTOR + KIND: {brown, color})
+  How big is Dumbo?                → huge                (inherited from elephants)
+  How many cats does Dustin have?  → two                 (count 2, from QUANTITY: {cat, two})
+  How many legs do dogs have?      → four                (the QUANTITY read with "dogs have legs")
+  How many cars does Dustin have?  → none                (count 0, from the denial)
+  ```
+
+  Color, size, age, height, length, weight, speed and temperature adjectives get lexical `KIND` edges when read
+  (`KIND: {brown, color}`), so the dimension is part of the evidence. Several matches add up
+  ("two (Max, Rex)"); a number that was never stated stays vague ("some", "many", "at least three").
+- Only asserted edges are evidence. `THINK` / `SAY` / `IF` / `WANT` / `QUESTION` facts are someone's report or a
+  hypothesis: returned as `context`, never deciding.
+- Inference, each step labelled on the evidence: **subsumption** (Sundance IS dog, dog KIND animal → an animal; a kind
+  denied higher up is denied below), **inheritance** (what holds of a kind holds of its members; the most specific level
+  with any evidence decides, so penguins override birds), **containment** (in the garden, the garden in the city → in
+  the city), adjective meanings (huge → big, so not small), and events matched against stored stories
+  ("Did Rex eat?", "When did Rex eat the bone?" → the TIME of the story that fact was read in).
+- `confidence` is how far the deciding edges hold together: edges from one sentence count once; separate sentences multiply.
+- With a `conversationId`, "it", "the dog" and "Dustin's dog" mean what they meant in that conversation; the
+  conversation itself is not changed. `reinforce: true` records a SuccessfulUse on the deciding edges (Strength only).
+- Values on one scale exclude each other: brown hair is not black, four legs are not three. Read only when nothing
+  bears on the asked value itself (so a red and white flag is still white), labelled `other-value`.
+- A kind's number belongs to the sentence that gave it: "Dogs have four legs" and "Spiders have eight legs" both number
+  the kind `leg`, so "Do dogs have eight legs?" is no.
+
+## Checking Statements
+
+`POST /api/query/check` with `{ "text", "conversationId" }` checks each statement as the yes/no question about it would
+be answered, writing nothing. Each fact the sentence asserts is a claim; the sentence takes the worst verdict among them:
+
+```
+Dustin has brown hair. Penguins cannot fly. Pingu is a penguin.
+
+Dustin has black hair.  → contradicted  DESCRIPTOR: {hair, brown}
+Pingu can fly.          → contradicted  IS: {Pingu, penguin}; penguin cannot fly
+Pingu is a bird.        → new           IS: {Pingu, bird}
+```
+
+Verdicts: `supported`, `contradicted`, `possible`, `partly`, `disputed`, `new` (nothing read bears on it), `empty`
+(nothing to check). For an LLM's statement, `contradicted` is a likely hallucination.
+
+## The Sidecar Loop
+
+PrimeForge sits beside an LLM and reads both sides of a conversation, in order:
+
+1. `POST /api/sidecar/user` `{ "conversationId", "sourceId": "dustin", "text" }` before calling the model. Statements are
+   checked, then remembered (the user is a primary source; conflicts are remembered and reported). Questions are
+   answered from memory, including what the message said before them. `grounding` is a block for the prompt: answers,
+   conflicts, and the facts the message calls to mind. Facts the message itself just stated are left out.
+2. `POST /api/sidecar/model` `{ "conversationId", "text" }` with the reply. Each statement is checked before anything is
+   written:
+   - **contradicted** → held back, never remembered (`writeContradicted: true` keeps it at the model's reliability);
+   - **supported** → an echo, not a second witness: the facts it used gain Strength, Confidence does not move;
+   - **new** → remembered as the model's, at LLM reliability (0.2 by default).
+
+   `grounding` lists what memory contradicts, to show next to the reply or send back for a correction.
+
+```
+user:  I have a dog named Rex. My hair is black. Dogs have four legs.
+model: Rex is a dog. Your hair is brown. Rex has three legs. Rex likes bones.
+       echoed · held back (DESCRIPTOR: {hair, black}) · held back (QUANTITY: {leg, four}) · remembered (0.20)
+user:  What color is my hair? Does Rex like bones?
+       → black (0.63) · Yes: FEEL(GOOD): {Rex, bone} (0.20)
+```
+
+The sidecar remembers who the two sides are, so the model's "you" is the user and the user's "I" is their `sourceId`.
+
+## Milestones
+
+- v0: Syntax parsing and RG Tree building
+- v1: Core semantics and Neo4j persistence
+- v2: Word-sense disambiguation and logical operators
+- v3: Semantic time and location support
 
 ---
 

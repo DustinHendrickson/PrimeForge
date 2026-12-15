@@ -1,0 +1,60 @@
+namespace PrimeForge;
+
+/// <summary>
+/// Persistence for reinforced semantic edges. UpsertAndReinforceAsync is atomic per edge:
+/// an edge that already exists (same from / type / to) is reinforced, never duplicated.
+/// </summary>
+public interface ISemanticEdgeRepository
+{
+    Task EnsureSchemaAsync();
+
+    Task<SemanticEdge> UpsertAndReinforceAsync(EdgeUpsertRequest request);
+
+    Task<SemanticEdge?> GetEdgeAsync(string fromNodeId, string type, string toNodeId);
+
+    Task<SemanticNode?> GetNodeAsync(string nodeId);
+
+    /// <summary>All edges touching the node, in either direction, ordered by edge id.</summary>
+    Task<IReadOnlyList<SemanticEdge>> GetEdgesForNodeAsync(string nodeId);
+
+    /// <summary>Typical nodes the instance IS, ordered by id (dog-42 IS dog -> "dog").</summary>
+    Task<IReadOnlyList<string>> GetTypicalsOfAsync(string instanceNodeId);
+
+    /// <summary>"Everything we know about X, with sources."</summary>
+    Task<IReadOnlyList<EdgeFact>> GetKnowledgeAboutAsync(string nodeId);
+
+    /// <summary>"Top-N strongest associations of X."</summary>
+    Task<IReadOnlyList<EdgeFact>> GetStrongestAssociationsAsync(string nodeId, int topN);
+
+    /// <summary>"Facts with high strength but low confidence" (possible misinformation). Only edges with at least one source.</summary>
+    Task<IReadOnlyList<EdgeFact>> GetHighStrengthLowConfidenceAsync(double minRetrievalProbability, double maxConfidence, int limit);
+}
+
+public class EdgeUpsertRequest
+{
+    public SemanticNode From { get; set; } = new();
+    public SemanticNode To { get; set; } = new();
+    public string Type { get; set; } = string.Empty;
+    public EdgeScope Scope { get; set; } = EdgeScope.Typical;
+
+    /// <summary>Prebuilt by IReinforcementEngine.CreateAccess / CreateGeneralizationAccess.</summary>
+    public EdgeAccess Access { get; set; } = new();
+
+    /// <summary>Provenance; only appended (and only affects Confidence) for Assertion accesses.</summary>
+    public EdgeSource? Source { get; set; }
+
+    /// <summary>Set on create only.</summary>
+    public Dictionary<string, string> Metadata { get; set; } = new();
+}
+
+public class EdgeFact
+{
+    public SemanticEdge Edge { get; set; } = new();
+
+    /// <summary>The node on the other end, relative to the queried node.</summary>
+    public string OtherNodeId { get; set; } = string.Empty;
+
+    public bool Outgoing { get; set; }
+    public double Activation { get; set; }
+    public double RetrievalProbability { get; set; }
+}
