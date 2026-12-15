@@ -140,19 +140,24 @@ function evidenceList(evidence, title) {
 function answerRow(answer) {
   const verdict = VERDICTS[answer.verdict] || [answer.verdict, ''];
   const why = reasoning(answer.text);
+  const known = answer.verdict !== 'unknown';
+  // "How many legs do dogs have?": the answer is the number ("four"); the items only say what was counted
+  const counted = known && (answer.whWord === 'how many' || answer.whWord === 'how much');
   const items = (answer.items || []).length
     ? el('div', { class: 'items' }, answer.items.map((item) =>
-      el('span', { class: 'item' }, item.name, el('small', { text: item.confidence ? item.confidence.toFixed(2) : '' }))))
+      el('span', { class: 'item' }, item.name, el('small', {
+        text: [counted ? item.quantity : null, item.confidence ? item.confidence.toFixed(2) : null].filter(Boolean).join(' · '),
+      }))))
     : null;
+  let meta = known ? `Confidence ${pct(answer.confidence)}` : 'Nothing in memory bears on this.';
+  if (counted && answer.count == null) meta = `No number was stated, only “${answer.text}”. ${meta}`;
   return el('div', { class: 'row' },
     badge(verdict),
     el('div', null,
       el('div', { class: 'said', text: answer.question }),
-      items || (why && answer.verdict !== 'unknown' ? el('div', { class: 'why' }, el('code', { text: why })) : null),
-      el('div', {
-        class: 'meta',
-        text: answer.verdict === 'unknown' ? 'Nothing in memory bears on this.' : `Confidence ${pct(answer.confidence)}`,
-      }),
+      counted ? el('div', { class: 'count', text: answer.text }) : null,
+      items || (why && known && !counted ? el('div', { class: 'why' }, el('code', { text: why })) : null),
+      el('div', { class: 'meta', text: meta }),
       evidenceList(answer.evidence, 'How it got there'),
       evidenceList(answer.context, 'Considered, but not deciding')));
 }
