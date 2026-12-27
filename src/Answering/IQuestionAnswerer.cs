@@ -134,14 +134,36 @@ public class AnswerEvidence
     /// <summary>direct, story, subsumption (IS/KIND chain), inherited (from a kind), instance-of, contained, same-meaning, opposite, type...</summary>
     public string Rule { get; set; } = string.Empty;
 
-    /// <summary>What the edge says about the question: positive / negative / possible / partial / reported.</summary>
+    /// <summary>What the edge says about the question: positive / negative / possible / partial / reported / other-time.</summary>
     public string Polarity { get; set; } = "positive";
 
     public double Confidence { get; set; }
     public List<string> Sources { get; set; } = new();
 
+    /// <summary>For a state that changed or is not so now: since / until which sentence, in the past, expected. Null when it simply is so.</summary>
+    public string? When { get; set; }
+
+    /// <summary>Why it is believed: every sentence behind the edge, who said it, when, and the script that read it.</summary>
+    public List<AnswerAssertion> Assertions { get; set; } = new();
+
     /// <summary>For a story's EVENT edge: the story in words ("penguin cannot fly").</summary>
     public string? Note { get; set; }
+}
+
+public class AnswerAssertion
+{
+    public string Source { get; set; } = string.Empty;
+    public string Sentence { get; set; } = string.Empty;
+
+    /// <summary>When it was said or read (transaction time).</summary>
+    public DateTime RecordedAt { get; set; }
+
+    /// <summary>When the sentence says it held (valid time): past, since yesterday (2026-01-01)...; null = when it was said.</summary>
+    public string? When { get; set; }
+
+    public string SentenceId { get; set; } = string.Empty;
+    public string Script { get; set; } = string.Empty;
+    public string? Document { get; set; }
 }
 
 public class CheckRequest

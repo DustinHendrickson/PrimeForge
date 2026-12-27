@@ -34,6 +34,9 @@ public class StoryInstance
 
     public string Mood { get; set; } = "declarative";
 
+    /// <summary>past / present / future: the verb's tense, or for an infinitive ("used to own") the tense of the verb above it.</summary>
+    public string Tense { get; set; } = "present";
+
     /// <summary>Operators in force for this clause, outermost first (e.g. IF, NOT).</summary>
     public List<string> Operators { get; set; } = new();
 

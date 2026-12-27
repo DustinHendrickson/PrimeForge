@@ -446,12 +446,14 @@ public class ReviewService
 
     private async Task<SemanticEdge> AssertAsync(string fromId, string type, string toId, string reviewer, string text, string? fromName = null)
     {
+        // Confirming "Dustin had a car" confirms that he had it, not that he has it
+        var confirmed = (await _repository.GetEdgeAsync(fromId, type, toId))?.Sources.LastOrDefault(s => !IsReviewer(s))?.Provenance?.When;
         var from = await _repository.GetNodeAsync(fromId) ?? new SemanticNode { Id = fromId, Name = fromName ?? fromId };
         var to = await _repository.GetNodeAsync(toId) ?? new SemanticNode { Id = toId, Name = toId };
         var result = await _graph.AssertEdgeAsync(from, to, type, new EdgeSource
         {
             SourceId = reviewer, RawText = text, Timestamp = _clock.UtcNow, Reliability = _config.ReviewerReliability,
-            Provenance = new ProvenanceInfo { ScriptId = "review", Timestamp = _clock.UtcNow }
+            Provenance = new ProvenanceInfo { ScriptId = "review", Timestamp = _clock.UtcNow, When = confirmed }
         });
         return result.Edge;
     }

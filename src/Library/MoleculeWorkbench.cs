@@ -131,6 +131,7 @@ public class MoleculeWorkbench
             c.Relation = c.Relation.Trim();
             c.From = c.From.Trim();
             c.To = c.To.Trim();
+            c.Time = string.IsNullOrWhiteSpace(c.Time) ? null : c.Time.Trim().ToLowerInvariant();
         }
         molecule.Examples = molecule.Examples.Where(e => e.Sentence.Trim().Length > 0).ToList();
     }
@@ -145,6 +146,8 @@ public class MoleculeWorkbench
         foreach (var c in molecule.Components)
         {
             if (!Regex.IsMatch(c.Relation, @"^[A-Za-z_]+(\([A-Za-z_(), ]+\))?$") || c.Relation.Count(ch => ch == '(') != c.Relation.Count(ch => ch == ')')) yield return $"\"{c.Relation}\" is not a relation name (e.g. MOVE, TOUCH, AFTER(DESCRIPTOR)).";
+            if (c.Time is not (null or FactTime.Until or FactTime.Since)) yield return $"\"{c.Time}\" is not a time: use until (it held up to the event) or since (it holds from then on).";
+            if (c.Time != null && !FactTimeline.IsState(RelationType.Parse(c.Relation).Core)) yield return $"\"{c.Relation}\" is not a state, so it cannot hold until or since an event.";
             foreach (var reference in new[] { c.From, c.To }.Where(r => !IsReference(r))) yield return $"\"{reference}\" is not something a component can name: use {string.Join(", ", References)}.";
         }
         if (molecule.Examples.Count == 0) yield return "Add an example sentence with the facts it should produce: that is how the molecule is checked.";

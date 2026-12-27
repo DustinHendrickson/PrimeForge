@@ -49,6 +49,9 @@ public class GroundedFact
     public double Confidence { get; set; }
     public double Strength { get; set; }
     public List<string> Sources { get; set; } = new();
+
+    /// <summary>Set when the fact changed or is not so now: "until: ...", "since: ...", "in the past". Null = it simply is so.</summary>
+    public string? When { get; set; }
 }
 
 public interface IQueryService

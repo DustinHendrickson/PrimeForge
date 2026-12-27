@@ -128,7 +128,8 @@ public class QuestionAnswerer : IQuestionAnswerer
         ["near"] = "far", ["far"] = "near", ["live"] = "die", ["die"] = "live"
     };
 
-    private enum Polarity { Positive, Negative, Possible, Partial, Conflicting, Reported }
+    /// <summary>OtherTime: it bears on the fact, but not on the time asked about (he had it; the question is whether he has it).</summary>
+    private enum Polarity { Positive, Negative, Possible, Partial, Conflicting, Reported, OtherTime }
 
     private static bool IsStory(string id) => id.StartsWith("story:", StringComparison.Ordinal);
 
@@ -178,7 +179,7 @@ public class QuestionAnswerer : IQuestionAnswerer
         _ => p
     };
 
-    private static string Lower(Polarity p) => p.ToString().ToLowerInvariant();
+    private static string Lower(Polarity p) => p == Polarity.OtherTime ? "other-time" : p.ToString().ToLowerInvariant();
 
     // ------------------------------------------------------------------ goals
 
@@ -220,6 +221,9 @@ public class QuestionAnswerer : IQuestionAnswerer
     private abstract class Goal
     {
         public List<string> Operators { get; init; } = new();
+
+        /// <summary>The time asked about: the question's tense, or any time for a phrase that only identifies ("Dustin's car").</summary>
+        public TimeLens Lens { get; init; } = TimeLens.Present;
         public abstract IEnumerable<Term> Terms { get; }
         public abstract override string ToString();
     }
@@ -254,6 +258,52 @@ public class QuestionAnswerer : IQuestionAnswerer
             $"{RelationType.Compose(Operators, "EVENT")}: {{{Event}, {string.Join(", ", Roles.Select(r => $"{r.Role} {r.Term}"))}}}";
     }
 
+    /// <summary>What an attitude is about: a stored story to be found, down through any attitude inside it.</summary>
+    private sealed class ContentPattern
+    {
+        public string Event { get; init; } = string.Empty;
+        public string Prime { get; init; } = string.Empty;
+        public bool Negative { get; init; }
+
+        /// <summary>CAN / MAYBE inside the content: "believes that Rex can swim".</summary>
+        public HashSet<string> Modality { get; init; } = new(StringComparer.Ordinal);
+
+        /// <summary>Told as earlier than the attitude itself ("believes that John was rich").</summary>
+        public bool Earlier { get; init; }
+        public List<(string Role, Term Term)> Roles { get; init; } = new();
+        public ContentPattern? Inner { get; init; }
+
+        public IEnumerable<Term> Terms => Roles.Select(r => r.Term).Concat(Inner?.Terms ?? Enumerable.Empty<Term>());
+
+        public override string ToString() =>
+            $"{(Negative ? "not " : "")}{Event}, {string.Join(", ", Roles.Select(r => $"{r.Role} {r.Term}"))}{(Inner == null ? "" : $", CONTENT [{Inner}]")}";
+    }
+
+    /// <summary>
+    /// Who knows, thinks or says that P. Answered only by what was said of the holder: that P is so does not show that
+    /// anyone knows it, and that someone else thinks P shows nothing about this one.
+    /// </summary>
+    private sealed class AttitudeGoal : Goal
+    {
+        public string Core { get; init; } = string.Empty;
+        public Term Holder { get; init; } = null!;
+        public Term? Recipient { get; init; }
+        public ContentPattern Content { get; init; } = null!;
+
+        public override IEnumerable<Term> Terms => new[] { Holder }.Concat(Recipient == null ? Array.Empty<Term>() : new[] { Recipient }).Concat(Content.Terms);
+
+        public override string ToString() => $"{RelationType.Compose(Operators, Core)}: {{{Holder}, [{Content}]}}{(Recipient == null ? "" : $" to {Recipient}")}";
+    }
+
+    /// <summary>NOT(THINK) → [NOT] + THINK. (RelationType.Parse keeps a relation named like an operator whole.)</summary>
+    private static (List<string> Operators, string Core) SplitAttitude(string type)
+    {
+        var parts = type.TrimEnd(')').Split('(');
+        return (parts[..^1].ToList(), parts[^1]);
+    }
+
+    private static readonly HashSet<string> Attitudes = new(StringComparer.Ordinal) { "KNOW", "THINK", "SAY", "WANT", "HEAR", "SEE" };
+
     /// <summary>
     /// The goals a sentence sets. A question's are its QUESTION(...) facts, less the QUESTION; a statement's
     /// (<paramref name="claims"/>) are the facts it asserts, operators and all ("Pingu cannot fly" asks for NOT(CAN)).
@@ -281,8 +331,51 @@ public class QuestionAnswerer : IQuestionAnswerer
 
         var goals = new List<Goal>();
         var storyIds = new List<string>();
+
+        // "Does Anna know that Max owns a car?": the clause inside is what is known, not what is asked
+        List<(string Role, Term Term)> RolesOf(string storyId) => triples
+            .Where(t => t.ResolvedSubjectId == storyId && StoryRoles.Contains(t.Type) && t.Provenance.ScriptId == "story_instance")
+            .Select(t => (t.Type, TermFor(t.ResolvedObjectId, t.Object))).ToList();
+        var embedded = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        ContentPattern Pattern(StoryInstance story)
+        {
+            embedded[story.InstanceId] = story.Roles.Where(r => StoryRoles.Contains(r.Key)).SelectMany(r => r.Value).ToHashSet(StringComparer.Ordinal);
+            var inner = result.Stories.FirstOrDefault(s => s.ParentInstanceId == story.InstanceId && s.Relation == "ccomp");
+            var above = result.Stories.FirstOrDefault(s => s.InstanceId == story.ParentInstanceId);
+            return new ContentPattern
+            {
+                Event = story.Event, Prime = story.Prime,
+                Negative = triples.Any(t => t.ResolvedSubjectId == story.InstanceId && t.Type == "EVENT" && t.Metadata.GetValueOrDefault("polarity") == "negative"),
+                Modality = story.Operators.Where(o => o is "CAN" or "MAYBE").ToHashSet(StringComparer.Ordinal),
+                Earlier = story.Tense == "past" && above?.Tense != "past",
+                Roles = RolesOf(story.InstanceId),
+                Inner = inner == null ? null : Pattern(inner)
+            };
+        }
         foreach (var t in triples)
         {
+            var (operators, attitude) = SplitAttitude(t.Type);
+            if (t.IsStoryEdge || !Attitudes.Contains(attitude) || !claims && !operators.Contains("QUESTION")) continue;
+            var content = result.Stories.FirstOrDefault(s => s.InstanceId == t.ResolvedObjectId && s.Relation == "ccomp");
+            // An attitude inside another's content is part of that content
+            if (content == null || content.ParentInstanceId != result.Story?.InstanceId) continue;
+            var recipient = RolesOf(t.Provenance.ParseNodeId).Where(r => r.Role == "RECIPIENT").Select(r => r.Term).FirstOrDefault();
+            goals.Add(new AttitudeGoal
+            {
+                Core = attitude, Operators = Asked(operators), Holder = TermFor(t.ResolvedSubjectId, t.Subject), Recipient = recipient,
+                Content = Pattern(content), Lens = TenseOf(t.Provenance.ParseNodeId)
+            });
+            // Stating that someone knows P also states P
+            if (claims && attitude == "KNOW") embedded.Clear();
+        }
+        // The content's own claim is covered by its story; what its phrases add ("a red car") still has to fit
+        bool Embedded(TripleFact t) => embedded.ContainsKey(t.ResolvedObjectId)
+            || embedded.TryGetValue(t.Provenance.ParseNodeId, out var roles)
+               && (roles.Contains(t.ResolvedSubjectId) && roles.Contains(t.ResolvedObjectId) || IsStory(t.ResolvedObjectId));
+
+        foreach (var t in triples)
+        {
+            if (Embedded(t)) continue;
             if (t.IsStoryEdge || t.Provenance.ScriptId == "referent" || t.Metadata.GetValueOrDefault("lexical") == "true"
                 || t.Provenance.ScriptId.StartsWith("molecule:", StringComparison.Ordinal))
                 continue;
@@ -294,6 +387,10 @@ public class QuestionAnswerer : IQuestionAnswerer
                 if (!storyIds.Contains(t.ResolvedObjectId)) storyIds.Add(t.ResolvedObjectId);
                 continue;
             }
+            // "Where did John move?" asks where the move went, not where John is
+            if (type.Core == "BE_SOMEWHERE" && t.Provenance.ScriptId == "where_question"
+                && result.Stories.FirstOrDefault(s => s.InstanceId == t.Provenance.ParseNodeId)?.Prime == "MOVE")
+                continue;
             var from = TermFor(t.ResolvedSubjectId, t.Subject);
             var to = TermFor(t.ResolvedObjectId, t.Object);
             var core = type.Core;
@@ -303,8 +400,16 @@ public class QuestionAnswerer : IQuestionAnswerer
             // and dimension, so "how huge" (huge, and VERY big) asks once.
             if (core == "DESCRIPTOR" && t.Metadata.GetValueOrDefault("wh") == "how" && Lexicon.DimensionOf(t.Object) is { } asked)
                 to = new Term($"how:{from.Id}:{asked}", true, asked, asked, "how");
-            goals.Add(new RelationGoal { Core = core, Operators = Asked(type.Wrappers), From = from, To = to });
+            goals.Add(new RelationGoal
+            {
+                Core = core, Operators = Asked(type.Wrappers), From = from, To = to,
+                Lens = FactTimeline.IsState(core) ? TimeLens.Of(t.Provenance.When) : TenseOf(t.Provenance.ParseNodeId)
+            });
         }
+
+        // An event is asked about in its own tense; that decides which of its participants' states are looked at
+        TimeLens TenseOf(string storyId) => result.Stories.FirstOrDefault(s => s.InstanceId == storyId)?.Tense == "past"
+            ? new TimeLens(LensKind.Past) : TimeLens.Present;
 
         // A question asks whether its facts hold; a statement asserts them, so its operators are part of what is checked
         List<string> Asked(IEnumerable<string> operators) => claims ? operators.ToList() : operators.Where(o => o != "QUESTION").ToList();
@@ -317,13 +422,14 @@ public class QuestionAnswerer : IQuestionAnswerer
             {
                 Event = story.Event,
                 Operators = Asked(story.Operators),
+                Lens = TenseOf(storyId),
                 Roles = triples
                     .Where(t => t.ResolvedSubjectId == storyId && StoryRoles.Contains(t.Type) && t.Provenance.ScriptId == "story_instance")
                     .Select(t => (t.Type, TermFor(t.ResolvedObjectId, t.Object)))
                     .ToList()
             });
         }
-        return goals.DistinctBy(g => g.ToString()).ToList();
+        return goals.DistinctBy(g => (g.ToString(), g.Lens)).ToList();
     }
 
     /// <summary>Known ends first, so every later goal starts from something bound; relation goals before story goals.</summary>
@@ -467,6 +573,10 @@ public class QuestionAnswerer : IQuestionAnswerer
             get
             {
                 var polarities = Outcomes.Select(o => o.Outcome.Polarity).ToList();
+                // The car is red, so it is not known as blue; but that is not shown to be something she does not know
+                if (Outcomes.Any(o => o.Goal is AttitudeGoal) && !Outcomes.Any(o => o.Goal is AttitudeGoal && o.Outcome.Polarity == Polarity.Negative)
+                    && polarities.Contains(Polarity.Negative))
+                    return Verdicts.Unknown;
                 if (polarities.Contains(Polarity.Negative)) return Verdicts.No;
                 if (polarities.Contains(null)) return Verdicts.Unknown;
                 if (polarities.Contains(Polarity.Conflicting)) return Verdicts.Conflicting;
@@ -513,9 +623,9 @@ public class QuestionAnswerer : IQuestionAnswerer
         private readonly ISemanticEdgeRepository _repository;
         private readonly Dictionary<string, IReadOnlyList<SemanticEdge>> _edges = new(StringComparer.Ordinal);
         private readonly Dictionary<string, SemanticNode?> _nodes = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, List<Step>> _supertypes = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, List<Step>> _subtypes = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, List<Step>> _containers = new(StringComparer.Ordinal);
+        private readonly Dictionary<(string Node, TimeLens Lens), List<Step>> _supertypes = new();
+        private readonly Dictionary<(string Node, TimeLens Lens), List<Step>> _subtypes = new();
+        private readonly Dictionary<(string Node, TimeLens Lens), List<Step>> _containers = new();
 
         /// <summary>The story edge each when / why / where item was read from.</summary>
         private readonly Dictionary<AnswerItem, SemanticEdge> _itemEdges = new(ReferenceEqualityComparer.Instance);
@@ -529,8 +639,29 @@ public class QuestionAnswerer : IQuestionAnswerer
         }
 
         /// <summary>Leans on an edge below the deciding reliability (an LLM restating itself, a rumor) or one a reviewer overruled.</summary>
-        private bool Weak(Claim claim) => claim.Edges.Any(e => e.Confidence < _decidingReliability
-            || e.Metadata.GetValueOrDefault(ReviewService.ReviewKey) == ReviewService.Overruled);
+        private bool Weak(Claim claim) => claim.Edges.Any(Weak);
+
+        private bool Weak(SemanticEdge edge) => edge.Confidence < _decidingReliability
+            || edge.Metadata.GetValueOrDefault(ReviewService.ReviewKey) == ReviewService.Overruled;
+
+        /// <summary>The time the goal being solved asks about. Every edge the solver reads is read through it.</summary>
+        private TimeLens _lens = TimeLens.Any;
+
+        /// <summary>
+        /// A denial about one individual, which does not deny its kind: having sold one truck is not having no truck. "Dustin
+        /// does not have a car" also names an individual, but one that sentence itself introduced: it stands for any car.
+        /// </summary>
+        private async Task<bool> DeniesOneOnlyAsync(SemanticEdge edge, RelationType type, string individual)
+        {
+            if (!type.Wrappers.Contains("NOT") || !individual.Contains('#')) return false;
+            var introducedBy = (await EdgesAsync(individual))
+                .Where(e => e.FromNodeId == individual && e.Type == "IS").SelectMany(e => e.Sources)
+                .Where(s => s.Provenance?.ScriptId == "referent").Select(s => s.Provenance!.SentenceId).ToHashSet(StringComparer.Ordinal);
+            return edge.Sources.All(s => s.Provenance != null && (s.Provenance.ScriptId.StartsWith("molecule:", StringComparison.Ordinal)
+                || introducedBy.Count > 0 && s.Provenance.SentenceId.Length > 0 && !introducedBy.Contains(s.Provenance.SentenceId)));
+        }
+
+        private async Task<bool> HoldsAsync(SemanticEdge edge) => FactTimeline.Bears(edge, await EdgesAsync(edge.FromNodeId), _lens, Weak);
 
         /// <summary>
         /// The most specific level decides, among the stronger claims first. Weak claims decide only when no stronger
@@ -663,14 +794,20 @@ public class QuestionAnswerer : IQuestionAnswerer
             // A story reads as its sentence ("penguin cannot fly"); its role edges are folded into that
             // "IS: {hair, hair}" only types a referent by its own noun: it explains nothing to a reader
             var lines = evidence
-                .Where(e => !(IsStory(e.FromNodeId) && StoryRoles.Contains(e.Type)))
+                .Where(e => !(IsStory(e.FromNodeId) && (StoryRoles.Contains(e.Type) || e.Rule == "content")))
                 .Where(e => !(e.Type == "IS" && e.Line[(e.Line.IndexOf('{') + 1)..^1].Split(", ") is [var a, var b] && a == b))
-                .Select(e => e.Note ?? e.Line)
+                .Select(Told)
                 .ToList();
-            return lines.Count > 0 ? $"{word}: {string.Join("; ", lines)}"
-                : context.Count > 0 ? $"{word}; only reported: {string.Join("; ", context.Select(e => e.Line))}"
-                : $"{word}.";
+            if (lines.Count > 0) return $"{word}: {string.Join("; ", lines)}";
+            var reported = context.Where(e => e.Polarity != "other-time").Select(e => IsStory(e.FromNodeId) ? e.Line : e.Note ?? e.Line).ToList();
+            var otherwise = context.Where(e => e.Polarity == "other-time").Select(Told).ToList();
+            return word
+                + (reported.Count > 0 ? $"; only reported: {string.Join("; ", reported)}" : string.Empty)
+                + (otherwise.Count > 0 ? $"; at another time: {string.Join("; ", otherwise)}" : string.Empty)
+                + (reported.Count + otherwise.Count > 0 ? string.Empty : ".");
         }
+
+        private static string Told(AnswerEvidence e) => (e.Note ?? e.Line) + (e.When != null ? $" ({e.When})" : string.Empty);
 
         private async Task AnswerWhAsync(Answer answer, List<Goal> goals, List<Solution> solutions)
         {
@@ -937,7 +1074,7 @@ public class QuestionAnswerer : IQuestionAnswerer
             var items = new List<AnswerItem>();
             foreach (var story in stories)
             {
-                foreach (var edge in (await OutAsync(story)).Where(e => e.Type is "LOCATION" or "WHERE"))
+                foreach (var edge in (await OutAsync(story)).Where(e => e.Type is "LOCATION" or "WHERE" or "TARGET"))
                     items.Add(await ItemAsync(edge, edge.ToNodeId, await DescribeAsync(edge.ToNodeId)));
             }
             return items.DistinctBy(i => i.NodeId).ToList();
@@ -970,12 +1107,15 @@ public class QuestionAnswerer : IQuestionAnswerer
             }
 
             var goal = goals[index];
+            _lens = goal.Lens;
             var matches = goal switch
             {
                 RelationGoal relation => await MatchRelationAsync(relation, bindings),
                 StoryGoal story => await MatchStoryAsync(story, bindings),
+                AttitudeGoal attitude => await MatchAttitudeAsync(attitude, bindings),
                 _ => new List<(Dictionary<string, string>, Outcome)>()
             };
+            _lens = TimeLens.Any;
             if (matches.Count == 0) matches.Add((new Dictionary<string, string>(), Outcome.Unknown()));
 
             foreach (var (added, outcome) in matches)
@@ -1037,12 +1177,14 @@ public class QuestionAnswerer : IQuestionAnswerer
             foreach (var step in levels)
             {
                 var generic = await IsKindAsync(step.Node);
-                foreach (var edge in await OutAsync(step.Node))
+                foreach (var edge in await OutAsync(step.Node, anyTime: true))
                 {
                     var type = RelationType.Parse(edge.Type);
                     if (!goal.Matches(type.Core) || inScope != null && !inScope(edge)) continue;
                     var target = await TargetAsync(goal, type.Core, edge.ToNodeId, to, generic);
                     if (target == null) continue;
+                    // Not owning one truck is not owning no truck
+                    if (target.Value.Rule == "instance-of" && await DeniesOneOnlyAsync(edge, type, edge.ToNodeId)) continue;
                     var polarity = Classify(type.Wrappers, goal.Operators);
                     if (polarity == null) continue;
                     if (target.Value.Flip) polarity = Flip(polarity.Value);
@@ -1051,6 +1193,11 @@ public class QuestionAnswerer : IQuestionAnswerer
                     if (polarity == Polarity.Reported)
                     {
                         context.Add(proof);
+                        continue;
+                    }
+                    if (!await HoldsAsync(edge))
+                    {
+                        if (step.Distance == 0) context.Add(proof with { Polarity = Polarity.OtherTime });
                         continue;
                     }
                     claims.Add((level, new Claim(proof, Support(step.Path, "type").Concat(Support(target.Value.Path, target.Value.Rule)).ToList(), type.Core)));
@@ -1130,7 +1277,9 @@ public class QuestionAnswerer : IQuestionAnswerer
                         .Where(e => e.FromNodeId == from || e.ToNodeId == from)
                         .SelectMany(AssertionKeys)
                         .ToHashSet(StringComparer.Ordinal);
+                    _lens = goal.Lens;
                     outcomes[i] = (goal, await GroundAsync(goal, from, to, e => AssertionKeys(e).Any(anchors.Contains)));
+                    _lens = TimeLens.Any;
                 }
                 scoped.Add(new Solution(solution.Bindings, outcomes));
             }
@@ -1184,11 +1333,16 @@ public class QuestionAnswerer : IQuestionAnswerer
             var covering = new HashSet<string>((await SupertypesAsync(to)).Select(s => s.Node).Append(to), StringComparer.Ordinal);
             foreach (var step in await LevelsAsync(from))
             {
-                foreach (var edge in await OutAsync(step.Node))
+                foreach (var edge in await OutAsync(step.Node, anyTime: true))
                 {
                     var type = RelationType.Parse(edge.Type);
                     if (!Hierarchy.Contains(type.Core)) continue;
                     var polarity = Classify(type.Wrappers, asked);
+                    if (polarity is not (null or Polarity.Reported) && !await HoldsAsync(edge))
+                    {
+                        if (step.Distance == 0 && edge.ToNodeId == to) context.Add(new Proof(edge, "direct", Polarity.OtherTime));
+                        continue;
+                    }
                     if (polarity is null or Polarity.Positive) continue;
                     if (!(edge.ToNodeId == to || polarity == Polarity.Negative && covering.Contains(edge.ToNodeId))) continue;
                     if (negated) polarity = Flip(polarity.Value);
@@ -1209,6 +1363,7 @@ public class QuestionAnswerer : IQuestionAnswerer
         private async Task<List<(Dictionary<string, string>, Outcome)>> ForwardAsync(RelationGoal goal, string from)
         {
             var unknown = goal.To;
+            var otherTimes = new List<Proof>();
             // Every level is kept: a weak claim at the most specific level must not hide stronger evidence further up
             var found = new SortedDictionary<string, List<(int Level, Claim Claim)>>(StringComparer.Ordinal);
             void Add(string candidate, int level, Claim claim)
@@ -1232,7 +1387,7 @@ public class QuestionAnswerer : IQuestionAnswerer
                 var levels = goal.IsPlace ? new List<Step> { new(from, 0, new List<SemanticEdge>()) } : await LevelsAsync(from);
                 foreach (var step in levels)
                 {
-                    foreach (var edge in await OutAsync(step.Node))
+                    foreach (var edge in await OutAsync(step.Node, anyTime: true))
                     {
                         var type = RelationType.Parse(edge.Type);
                         if (!goal.Matches(type.Core)) continue;
@@ -1242,6 +1397,12 @@ public class QuestionAnswerer : IQuestionAnswerer
                         if (typePath == null) continue;
                         var polarity = Classify(type.Wrappers, goal.Operators);
                         if (polarity is null or Polarity.Reported) continue;
+                        if (unknown.Type != null && !unknown.Asked && await DeniesOneOnlyAsync(edge, type, candidate)) continue;
+                        if (!await HoldsAsync(edge))
+                        {
+                            if (step.Distance == 0) otherTimes.Add(new Proof(edge, "direct", Polarity.OtherTime));
+                            continue;
+                        }
                         Add(candidate, step.Distance, new Claim(new Proof(edge, step.Distance > 0 ? "inherited" : "direct", polarity.Value),
                             Support(step.Path, "type").Concat(Support(typePath, "type")).ToList(), type.Core));
                     }
@@ -1273,6 +1434,14 @@ public class QuestionAnswerer : IQuestionAnswerer
             // The kind itself: "Does Dustin have a car?" ← "Dustin does not have a car."
             if (unknown.Type != null && !found.ContainsKey(unknown.Type) && await GroundAsync(goal, from, unknown.Type) is { Polarity: not null } kindOutcome)
                 results.Add((new Dictionary<string, string> { [unknown.Id] = unknown.Type }, kindOutcome));
+            return WithOtherTimes(results, otherTimes);
+        }
+
+        /// <summary>Nothing found that is so at the time asked about: what was so at another time is shown, and decides nothing.</summary>
+        private static List<(Dictionary<string, string>, Outcome)> WithOtherTimes(List<(Dictionary<string, string>, Outcome Outcome)> results, List<Proof> otherTimes)
+        {
+            if (otherTimes.Count > 0 && results.All(r => r.Outcome.Polarity == Polarity.Negative))
+                results.Add((new Dictionary<string, string>(), Outcome.Unknown(otherTimes)));
             return results;
         }
 
@@ -1280,6 +1449,7 @@ public class QuestionAnswerer : IQuestionAnswerer
         private async Task<List<(Dictionary<string, string>, Outcome)>> BackwardAsync(RelationGoal goal, string to)
         {
             var unknown = goal.From;
+            var otherTimes = new List<Proof>();
             var found = new SortedDictionary<string, List<Claim>>(StringComparer.Ordinal);
             void Add(string candidate, Claim claim)
             {
@@ -1303,7 +1473,7 @@ public class QuestionAnswerer : IQuestionAnswerer
                 if (goal.Downward && await IsKindAsync(to)) targets.AddRange(await SubtypesAsync(to));
                 foreach (var target in targets)
                 {
-                    foreach (var edge in await InAsync(target.Node))
+                    foreach (var edge in await InAsync(target.Node, anyTime: true))
                     {
                         var type = RelationType.Parse(edge.Type);
                         if (!goal.Matches(type.Core)) continue;
@@ -1313,6 +1483,11 @@ public class QuestionAnswerer : IQuestionAnswerer
                         if (typePath == null) continue;
                         var polarity = Classify(type.Wrappers, goal.Operators);
                         if (polarity is null or Polarity.Reported) continue;
+                        if (!await HoldsAsync(edge))
+                        {
+                            otherTimes.Add(new Proof(edge, "direct", Polarity.OtherTime));
+                            continue;
+                        }
                         Add(candidate, new Claim(new Proof(edge, target.Distance > 0 ? "instance-of" : "direct", polarity.Value),
                             Support(target.Path, "instance-of").Concat(Support(typePath, "type")).ToList(), type.Core));
                     }
@@ -1327,7 +1502,7 @@ public class QuestionAnswerer : IQuestionAnswerer
             }
             if (unknown.Type != null && !found.ContainsKey(unknown.Type) && await GroundAsync(goal, unknown.Type, to) is { Polarity: not null } kindOutcome)
                 results.Add((new Dictionary<string, string> { [unknown.Id] = unknown.Type }, kindOutcome));
-            return results;
+            return WithOtherTimes(results, otherTimes);
         }
 
         /// <summary>
@@ -1364,6 +1539,106 @@ public class QuestionAnswerer : IQuestionAnswerer
             return groups.Values
                 .Select(g => (g.Added, DecideLevels(g.Claims, g.Context) ?? Outcome.Unknown(g.Context)))
                 .ToList();
+        }
+
+        /// <summary>
+        /// Attitudes: stored stories that say what the asked content says, then who was said to hold them so.
+        ///   - knowing P is also thinking P (not the reverse);
+        ///   - thinking not-P is taken as not thinking P, and knowing not-P as not knowing P (people are assumed not to
+        ///     contradict themselves); saying or wanting not-P shows nothing either way;
+        ///   - content in someone else's mind is not used: "Anna thinks that Dustin believes P" says nothing of Dustin.
+        /// </summary>
+        private async Task<List<(Dictionary<string, string>, Outcome)>> MatchAttitudeAsync(AttitudeGoal goal, Dictionary<string, string> bindings)
+        {
+            var groups = new SortedDictionary<string, (Dictionary<string, string> Added, List<(int Level, Claim Claim)> Claims, List<Proof> Context)>(StringComparer.Ordinal);
+            var holder = Bound(goal.Holder, bindings);
+            foreach (var eventEdge in await EventsAsync(goal.Content))
+            {
+                foreach (var (match, same) in await MatchContentAsync(goal.Content, eventEdge, bindings, new Dictionary<string, string>(StringComparer.Ordinal)))
+                {
+                    foreach (var edge in await InAsync(eventEdge.FromNodeId, anyTime: true))
+                    {
+                        var (operators, core) = SplitAttitude(edge.Type);
+                        if (core != goal.Core && !(core == "KNOW" && goal.Core == "THINK" && !operators.Contains("NOT"))) continue;
+                        if (holder != null ? edge.FromNodeId != holder : Placeholders.Contains(edge.FromNodeId)) continue;
+                        if (holder == null && goal.Holder.Type != null && await IsAAsync(edge.FromNodeId, goal.Holder.Type) == null) continue;
+                        var added = new Dictionary<string, string>(match.Added, StringComparer.Ordinal);
+                        if (holder == null) added[goal.Holder.Id] = edge.FromNodeId;
+                        var support = match.Support;
+                        if (goal.Recipient != null)
+                        {
+                            var story = edge.Sources.Select(s => s.Provenance?.ParseNodeId).FirstOrDefault(id => id != null);
+                            var roles = story == null ? new List<SemanticEdge>() : (await OutAsync(story)).ToList();
+                            var to = (await MatchRolesAsync(new() { ("RECIPIENT", goal.Recipient) }, 0, roles, bindings, added, support, 0)).FirstOrDefault();
+                            if (to == null) continue;
+                            (added, support) = (to.Added, to.Support);
+                        }
+
+                        var polarity = Classify(operators, goal.Operators);
+                        if (polarity == null) continue;
+                        if (!same)
+                        {
+                            if (goal.Core is not ("KNOW" or "THINK") || polarity != Polarity.Positive) continue;
+                            polarity = Polarity.Negative;
+                        }
+                        var key = string.Join("|", added.OrderBy(a => a.Key, StringComparer.Ordinal).Select(a => $"{a.Key}={a.Value}"));
+                        if (!groups.TryGetValue(key, out var group)) groups[key] = group = (added, new List<(int Level, Claim Claim)>(), new List<Proof>());
+                        var proof = new Proof(edge, !same ? "believes-otherwise" : core == goal.Core ? "direct" : "knows-so-thinks", polarity.Value);
+                        if (polarity == Polarity.Reported) group.Context.Add(proof);
+                        else if (!await HoldsAsync(edge)) group.Context.Add(proof with { Polarity = Polarity.OtherTime });
+                        else group.Claims.Add((match.Level, new Claim(proof, support.Append(new Proof(eventEdge, "content", Polarity.Positive)).ToList(), core)));
+                    }
+                }
+            }
+            return groups.Values.Select(g => (g.Added, DecideLevels(g.Claims, g.Context) ?? Outcome.Unknown(g.Context))).ToList();
+        }
+
+        /// <summary>Stored events of the asked kind; owning, having and possessing are one (HAVE).</summary>
+        private async Task<List<SemanticEdge>> EventsAsync(ContentPattern content)
+        {
+            var lemmas = content.Event is "have" or "own" or "possess" ? new[] { "have", "own", "possess" } : new[] { content.Event };
+            var events = new List<SemanticEdge>();
+            foreach (var lemma in lemmas) events.AddRange((await InAsync(lemma)).Where(e => e.Type == "EVENT" && IsStory(e.FromNodeId)));
+            return events;
+        }
+
+        /// <summary>Whether a stored story says what the pattern says (Same) or its denial.</summary>
+        private async Task<List<(RoleMatch Match, bool Same)>> MatchContentAsync(ContentPattern content, SemanticEdge eventEdge, Dictionary<string, string> bindings,
+            Dictionary<string, string> added)
+        {
+            var results = new List<(RoleMatch, bool)>();
+            var operators = eventEdge.Metadata.GetValueOrDefault("operators")?.Split(',', StringSplitOptions.RemoveEmptyEntries) ?? Array.Empty<string>();
+            var negative = eventEdge.Metadata.GetValueOrDefault("polarity") == "negative";
+            // Denied by something other than its own verb ("nobody", "it is not true that"): which part is denied is not recorded here
+            if (operators.Contains("NOT") && !negative) return results;
+            if (!content.Modality.SetEquals(operators.Where(o => o is "CAN" or "MAYBE"))) return results;
+
+            var edges = (await OutAsync(eventEdge.FromNodeId)).ToList();
+            bool Past(IEnumerable<SemanticEdge> of) => of.Any(e => e.Type == "BEFORE" && e.ToNodeId == "now");
+            var above = (await InAsync(eventEdge.FromNodeId)).FirstOrDefault(e => e.Type == "CONTENT");
+            var earlier = Past(edges) && (above == null || !Past(await OutAsync(above.FromNodeId)));
+            if (earlier != content.Earlier) return results;
+
+            foreach (var match in await MatchRolesAsync(content.Roles, 0, edges.Where(e => StoryRoles.Contains(e.Type)).ToList(), bindings, added, new List<Proof>(), 0))
+            {
+                if (match.Level > 0) continue; // about a kind: not the content that was held
+                if (content.Inner == null)
+                {
+                    results.Add((match, negative == content.Negative));
+                    continue;
+                }
+                foreach (var link in edges.Where(e => e.Type == "CONTENT"))
+                {
+                    var inner = (await OutAsync(link.ToNodeId)).FirstOrDefault(e => e.Type == "EVENT");
+                    if (inner == null || !(await EventsAsync(content.Inner)).Any(e => e.Id == inner.Id)) continue;
+                    foreach (var (below, same) in await MatchContentAsync(content.Inner, inner, bindings, match.Added))
+                    {
+                        // Only the very same nested content counts; the opposite of a nested belief is not worked out
+                        if (same && negative == content.Negative) results.Add((below with { Support = match.Support.Concat(below.Support).ToList() }, true));
+                    }
+                }
+            }
+            return results;
         }
 
         private async Task<List<RoleMatch>> MatchRolesAsync(List<(string Role, Term Term)> roles, int index, List<SemanticEdge> roleEdges,
@@ -1421,11 +1696,19 @@ public class QuestionAnswerer : IQuestionAnswerer
             return edges;
         }
 
-        private async Task<IEnumerable<SemanticEdge>> OutAsync(string node) =>
-            (await EdgesAsync(node)).Where(e => e.FromNodeId == node && Asserted(e));
+        /// <param name="anyTime">Also edges that say nothing about the time asked about; the caller must check HoldsAsync.</param>
+        private async Task<IEnumerable<SemanticEdge>> OutAsync(string node, bool anyTime = false)
+        {
+            var edges = await EdgesAsync(node);
+            return edges.Where(e => e.FromNodeId == node && Asserted(e) && (anyTime || FactTimeline.Bears(e, edges, _lens, Weak)));
+        }
 
-        private async Task<IEnumerable<SemanticEdge>> InAsync(string node) =>
-            (await EdgesAsync(node)).Where(e => e.ToNodeId == node && Asserted(e));
+        private async Task<IEnumerable<SemanticEdge>> InAsync(string node, bool anyTime = false)
+        {
+            // Both ends hold every edge between them, so a change is found from either side
+            var edges = await EdgesAsync(node);
+            return edges.Where(e => e.ToNodeId == node && Asserted(e) && (anyTime || FactTimeline.Bears(e, edges, _lens, Weak)));
+        }
 
         private async Task<SemanticNode?> NodeAsync(string id)
         {
@@ -1461,9 +1744,9 @@ public class QuestionAnswerer : IQuestionAnswerer
             ClosureAsync(place, _containers, outgoing: true, e => RelationType.Parse(e.Type) is { Core: "INSIDE" } t && Classify(t.Wrappers, Array.Empty<string>()) == Polarity.Positive);
 
         /// <summary>Breadth-first closure over asserted edges; each step's path runs upward (from the lower node to the higher).</summary>
-        private async Task<List<Step>> ClosureAsync(string start, Dictionary<string, List<Step>> cache, bool outgoing, Func<SemanticEdge, bool> follow)
+        private async Task<List<Step>> ClosureAsync(string start, Dictionary<(string Node, TimeLens Lens), List<Step>> cache, bool outgoing, Func<SemanticEdge, bool> follow)
         {
-            if (cache.TryGetValue(start, out var cached)) return cached;
+            if (cache.TryGetValue((start, _lens), out var cached)) return cached;
             var result = new List<Step>();
             var seen = new HashSet<string>(StringComparer.Ordinal) { start };
             var frontier = new List<Step> { new(start, 0, new List<SemanticEdge>()) };
@@ -1484,7 +1767,7 @@ public class QuestionAnswerer : IQuestionAnswerer
                 }
                 frontier = next;
             }
-            cache[start] = result;
+            cache[(start, _lens)] = result;
             return result;
         }
 
@@ -1506,7 +1789,7 @@ public class QuestionAnswerer : IQuestionAnswerer
         }
 
         /// <summary>"cat bite Rex", "dog not be happy": a story by its roles.</summary>
-        private async Task<string> DescribeStoryAsync(string story)
+        private async Task<string> DescribeStoryAsync(string story, bool plain = false)
         {
             var edges = (await OutAsync(story)).ToList();
             async Task<string> Role(string role)
@@ -1522,12 +1805,15 @@ public class QuestionAnswerer : IQuestionAnswerer
             var words = new List<string>();
             foreach (var op in operators)
             {
+                if (plain && Reported.Contains(op)) continue;
                 if (op == "NOT" && operators.Contains("CAN")) continue;
                 words.Add(op == "CAN" && operators.Contains("NOT") ? "cannot" : op.ToLowerInvariant());
             }
             if (eventEdge != null) words.Add(await NameAsync(eventEdge.ToNodeId));
             var parts = new[] { await Role("ACTOR"), string.Join(" ", words), await Role("OBJECT"), await Role("ATTRIBUTE"), await Role("LOCATION") };
-            return string.Join(" ", parts.Where(p => p.Length > 0));
+            var said = string.Join(" ", parts.Where(p => p.Length > 0));
+            return edges.FirstOrDefault(e => e.Type == "CONTENT") is { } content && content.ToNodeId != story
+                ? $"{said}: {await DescribeStoryAsync(content.ToNodeId, plain)}" : said;
         }
 
         private async Task<List<AnswerEvidence>> RenderAsync(IEnumerable<Proof> proofs)
@@ -1547,7 +1833,16 @@ public class QuestionAnswerer : IQuestionAnswerer
                     Polarity = Lower(proof.Polarity),
                     Confidence = edge.Confidence,
                     Sources = edge.Sources.Select(s => s.SourceId).Distinct().ToList(),
-                    Note = edge.Type == "EVENT" && IsStory(edge.FromNodeId) ? await DescribeStoryAsync(edge.FromNodeId) : null
+                    When = FactTimeline.Describe(edge, await EdgesAsync(edge.FromNodeId), Weak),
+                    Assertions = edge.Sources.Select(s => new AnswerAssertion
+                    {
+                        Source = s.SourceId, Sentence = s.RawText, RecordedAt = s.Timestamp, SentenceId = s.Provenance?.SentenceId ?? string.Empty,
+                        Script = s.Provenance?.ScriptId ?? string.Empty, When = s.Provenance?.When?.ToString(), Document = s.Provenance?.DocumentTitle
+                    }).ToList(),
+                    Note = edge.Type == "EVENT" && IsStory(edge.FromNodeId) ? await DescribeStoryAsync(edge.FromNodeId)
+                        : IsStory(edge.ToNodeId) && SplitAttitude(edge.Type) is var (operators, attitude) && Attitudes.Contains(attitude)
+                            ? $"{await NameAsync(edge.FromNodeId)} {(operators.Any(Reported.Contains) ? "reportedly " : "")}{string.Join(" ", operators.Where(o => !Reported.Contains(o)).Append(attitude)).ToLowerInvariant()}: {await DescribeStoryAsync(edge.ToNodeId, plain: true)}"
+                        : null
                 });
             }
             return rendered;

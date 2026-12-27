@@ -44,6 +44,8 @@ public class RgTreeBuilder : IRgTreeBuilder
             ModalPrime = NullIfEmpty(node.Feature("modalPrime")),
             Prime = node.Feature("prime")
         };
+        verb.Ceased = verb.Negated && node.Children.Any(c => c.DepRole == "neg" && c.Label.Equals("no_longer", StringComparison.OrdinalIgnoreCase)
+            || c.Label.Equals("anymore", StringComparison.OrdinalIgnoreCase));
         tree.Verbs.Add(verb);
         tree.Existential = node.Feature("existential") == "true";
         tree.DirectSpeech = node.Feature("directSpeech") == "true";
@@ -96,6 +98,13 @@ public class RgTreeBuilder : IRgTreeBuilder
                     tree.Clauses.Add(Clause(child, sentenceId));
                     break;
             }
+        }
+        // "Dustin told Maria that John is tired": Maria is who was told; what was said is the clause
+        if (verb.Prime == "SAY" && tree.IndirectObjects.Count == 0 && tree.DirectObjects.Count == 1 && tree.Clauses.Any(c => c.Relation == "ccomp")
+            && tree.DirectObjects[0] is var told && (told.IsProperNoun || told.IsPronoun || Lexicon.InNounClass(told.Lemma, "person")))
+        {
+            tree.DirectObjects.Clear();
+            tree.IndirectObjects.Add(told);
         }
         return tree;
     }

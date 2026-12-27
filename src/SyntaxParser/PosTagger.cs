@@ -36,6 +36,13 @@ public class PosTagger
     private static readonly HashSet<string> ComplementTakingPrimes = new(StringComparer.OrdinalIgnoreCase)
     { "THINK", "KNOW", "SAY", "FEEL", "SEE", "HEAR", "WANT" };
 
+    /// <summary>
+    /// Verbs outside those primes that take a that-clause. Listed, because after any other verb "that" points at a thing:
+    /// "Dustin fed that dog and it barked".
+    /// </summary>
+    private static readonly HashSet<string> ClauseTakingVerbs = new(StringComparer.OrdinalIgnoreCase)
+    { "plan", "prove", "show", "mean", "decide", "agree", "pray", "seem", "appear", "happen", "demand", "insist", "check" };
+
     public List<TaggedToken> Tag(IReadOnlyList<string> words)
     {
         var tokens = words.Select((w, i) => new TaggedToken { Index = i, Text = w }).ToList();
@@ -87,7 +94,7 @@ public class PosTagger
             case "'ll": Set(t, "MD", "contraction"); t.Lemma = "will"; return;
             case "'d": Set(t, "MD", "contraction"); t.Lemma = "would"; return;
             case "to":
-                if (next != null && Lexicon.VerbForm(next.Text) is { } vf && vf.Tag is "VBP" && !Lexicon.Determiners.ContainsKey(next.Lower)
+                if (next != null && Lexicon.VerbForm(next.Text) is { } vf && (vf.Tag is "VBP" || next.Lower == "be") && !Lexicon.Determiners.ContainsKey(next.Lower)
                     && !Lexicon.Pronouns.ContainsKey(next.Lower) && !Lexicon.InNounClass(next.Lower, "place"))
                     Set(t, "TO", "infinitive");
                 else
@@ -103,6 +110,11 @@ public class PosTagger
             case "that":
                 if (prev != null && (ComplementTakingPrimes.Contains(prev.Features.GetValueOrDefault("prime", "")) && prev.IsVerb
                     || prev.Lower is "so" or "true" or "sure" or "glad" or "afraid" or "clear" or "possible"))
+                    Set(t, "SC", "complementizer");
+                // "Dustin claims that John is rich", "it is false that John owns a car", "Anna told Maria that she was tired":
+                // a whole clause follows, and what comes before it takes one
+                else if (prev != null && (prev.IsVerb && ClauseTakingVerbs.Contains(prev.Lemma) || prev.IsAdjective || prev.IsNominal && ToldSomeone(tokens, i))
+                    && ClauseFollows(tokens, i + 1))
                     Set(t, "SC", "complementizer");
                 else if (next != null && LooksNounPhraseStart(next))
                     Set(t, "DT", "demonstrative");
@@ -438,6 +450,19 @@ public class PosTagger
             if (verb == null || Lexicon.Determiners.ContainsKey(l) || char.IsUpper(tokens[j].Text[0])) sawNominal = true;
         }
         return false;
+    }
+
+    /// <summary>
+    /// The noun before position i is who something is said to ("told Maria", "told the man", "told him"): a speech verb
+    /// comes right before that noun phrase, and the noun is a person. "Told the story that Anna wrote" is not this.
+    /// </summary>
+    private static bool ToldSomeone(List<TaggedToken> tokens, int i)
+    {
+        var head = tokens[i - 1];
+        if (head.Tag is not ("PRP" or "NNP") && !Lexicon.InNounClass(head.Lemma, "person")) return false;
+        var j = i - 2;
+        while (j >= 0 && (tokens[j].Tag is "DT" or "PRP$" or "POS" or "CD" or "NNP" || tokens[j].IsAdjective)) j--;
+        return j >= 0 && tokens[j].IsVerb && tokens[j].Features.GetValueOrDefault("prime") == "SAY";
     }
 
     private static bool StartsClause(List<TaggedToken> tokens, int start) => ClauseFollows(tokens, start);

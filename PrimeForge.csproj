@@ -26,6 +26,8 @@
     <Compile Include="src\Library\LibraryService.cs" />
     <Compile Include="src\Library\MoleculeWorkbench.cs" />
     <Compile Include="src\Review\ReviewService.cs" />
+    <Compile Include="src\Provenance\FactTime.cs" />
+    <Compile Include="src\Answering\FactTimeline.cs" />
     <Compile Include="src\Chat\ChatService.cs" />
     <Compile Include="src\Chat\ClaudeLlmClient.cs" />
     <Compile Include="src\Chat\Llm.cs" />
