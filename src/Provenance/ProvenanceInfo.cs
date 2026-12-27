@@ -17,11 +17,23 @@ public class ProvenanceInfo
     public string? DocumentTitle { get; set; }
     public string? DocumentUrl { get; set; }
 
-    public ProvenanceInfo WithDocument(DocumentRef? document) => document == null ? this : new ProvenanceInfo
+    /// <summary>Set when the sentence could be read more than one way and a person chose: which interpretation, and who.</summary>
+    public string? InterpretationId { get; set; }
+    public string? ChosenBy { get; set; }
+
+    /// <summary>What was taken for granted to read it: "Dustin: the only Dustin known". Null when nothing was.</summary>
+    public string? Assumed { get; set; }
+
+    /// <summary>The entry this was said of before a person said the two are the same one.</summary>
+    public string? JoinedFrom { get; set; }
+
+    public ProvenanceInfo WithDocument(DocumentRef? document)
     {
-        ScriptId = ScriptId, RuleId = RuleId, SentenceId = SentenceId, ParseNodeId = ParseNodeId, RgNodeId = RgNodeId, Timestamp = Timestamp, When = When,
-        DocumentId = document.Id, DocumentTitle = document.Title, DocumentUrl = document.Url
-    };
+        if (document == null) return this;
+        var copy = (ProvenanceInfo)MemberwiseClone();
+        (copy.DocumentId, copy.DocumentTitle, copy.DocumentUrl) = (document.Id, document.Title, document.Url);
+        return copy;
+    }
 }
 
 /// <summary>Where a library reading came from: recorded on every fact it wrote, so a reviewer can go back to the text.</summary>

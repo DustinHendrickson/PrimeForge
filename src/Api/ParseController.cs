@@ -8,9 +8,11 @@ public class ParseController : ControllerBase
 {
     private readonly IReadingService _reading;
     private readonly IGroundingPayloadBuilder _payloadBuilder;
+    private readonly InterpretationService _interpretations;
 
-    public ParseController(IReadingService reading, IGroundingPayloadBuilder payloadBuilder)
+    public ParseController(IReadingService reading, IGroundingPayloadBuilder payloadBuilder, InterpretationService interpretations)
     {
+        _interpretations = interpretations;
         _reading = reading;
         _payloadBuilder = payloadBuilder;
     }
@@ -39,7 +41,10 @@ public class ParseController : ControllerBase
                 Text = s.Text,
                 SyntaxTree = s.SyntaxTree,
                 StoryStorage = s.StoryStorage,
-                Payload = _payloadBuilder.Build(s.Result, s.Result.Triples.Select(t => t.Provenance).ToList())
+                Choices = s.Interpretation?.Choices ?? s.Choices,
+                InterpretationId = s.Interpretation?.Id,
+                Unread = s.Unread,
+                Payload = _payloadBuilder.Build(s.Settled, s.Settled.Triples.Select(t => t.Provenance).ToList())
             }).ToList()
         });
     }
@@ -49,7 +54,26 @@ public class ParseController : ControllerBase
     public IActionResult Preview([FromBody] ParseRequest request)
     {
         var read = _reading.Compile(request.Sentence, new DiscourseContext("preview", request.SpeakerId ?? request.SourceId));
-        return Ok(read.Sentences.Select(s => new { s.SentenceId, s.Text, s.SyntaxTree, s.RgTree, s.StoryStorage }));
+        return Ok(read.Sentences.Select(s => new { s.SentenceId, s.Text, s.SyntaxTree, s.RgTree, s.StoryStorage, s.Unread, Choices = s.Interpretation?.Choices ?? s.Choices,
+            Readings = s.Interpretation?.Variants.Select(v => new { If = s.Interpretation.Describe(v), Facts = v.Facts.Select(f => f.ToString()) }) }));
+    }
+
+    /// <summary>Sentences whose reading nobody has settled (all=true: settled ones too), with their choices and what each reading would add.</summary>
+    [HttpGet("interpretations")]
+    public IActionResult Interpretations([FromQuery] bool all = false) => Ok(_interpretations.List(!all));
+
+    /// <summary>Says which reading was meant (optionId null takes it back). What follows from it is stored; what an earlier choice stored is withdrawn.</summary>
+    [HttpPost("resolve")]
+    public async Task<IActionResult> Resolve([FromBody] ResolveRequest request)
+    {
+        try
+        {
+            return Ok(await _interpretations.ResolveAsync(request.InterpretationId, request.ChoiceId, request.OptionId, request.By));
+        }
+        catch (ArgumentException e)
+        {
+            return BadRequest(e.Message);
+        }
     }
 }
 
@@ -73,6 +97,16 @@ public class ParseRequest
     public string? AddresseeId { get; set; }
 }
 
+public class ResolveRequest
+{
+    public string InterpretationId { get; set; } = string.Empty;
+    public string ChoiceId { get; set; } = string.Empty;
+    public string? OptionId { get; set; }
+
+    /// <summary>Who says so; recorded on every fact it stores.</summary>
+    public string By { get; set; } = "user";
+}
+
 public class ParseResponse
 {
     public string DiscourseId { get; set; } = string.Empty;
@@ -85,5 +119,14 @@ public class ParsedSentence
     public string Text { get; set; } = string.Empty;
     public string SyntaxTree { get; set; } = string.Empty;
     public List<string> StoryStorage { get; set; } = new();
+
+    /// <summary>Where it could be read more than one way, with every option and what settled it (status open: nothing did).</summary>
+    public List<Choice> Choices { get; set; } = new();
+
+    /// <summary>Set while the reading is open: answer with POST /api/parse/resolve.</summary>
+    public string? InterpretationId { get; set; }
+
+    /// <summary>Words the grammar found no place for.</summary>
+    public List<string> Unread { get; set; } = new();
     public GroundingPayload Payload { get; set; } = new();
 }

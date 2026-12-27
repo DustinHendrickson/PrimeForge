@@ -630,11 +630,11 @@
     {
       "scriptId": "on_surface", "primeType": "TOUCH", "category": "Space",
       "description": "X is on Y = on(thing, surface): X is above Y and touching it.",
-      "conditions": [ { "test": "preposition", "role": "verb", "lemmas": [ "on", "onto", "upon", "on top of" ] } ],
+      "conditions": [ { "test": "preposition", "lemmas": [ "on", "onto", "upon", "on top of" ] } ],
       "actions": [
-        { "createRelation": "on(thing, surface)", "from": "subject", "to": "matched_pobj", "provenance": true },
-        { "createRelation": "ABOVE", "from": "subject", "to": "matched_pobj", "provenance": true },
-        { "createRelation": "TOUCH", "from": "subject", "to": "matched_pobj", "provenance": true }
+        { "createRelation": "on(thing, surface)", "from": "located", "to": "matched_pobj", "provenance": true },
+        { "createRelation": "ABOVE", "from": "located", "to": "matched_pobj", "provenance": true },
+        { "createRelation": "TOUCH", "from": "located", "to": "matched_pobj", "provenance": true }
       ],
       "examples": [
         { "sentence": "The cup is on the table.", "expect": [ "on(thing, surface): {cup, table}", "ABOVE: {cup, table}", "TOUCH: {cup, table}" ] }
@@ -1164,44 +1164,58 @@
     {
       "scriptId": "inside_space", "primeType": "INSIDE", "category": "Space",
       "description": "in / inside / within / into.",
-      "conditions": [ { "test": "preposition", "role": "verb", "lemmas": [ "in", "inside", "within", "into", "inside of" ] } ],
-      "actions": [ { "createRelation": "INSIDE", "from": "subject", "to": "matched_pobj", "provenance": true } ],
-      "examples": [ { "sentence": "The dog is in the house.", "expect": [ "INSIDE: {dog, house}" ] } ]
+      "conditions": [ { "test": "preposition", "lemmas": [ "in", "inside", "within", "into", "inside of" ] } ],
+      "actions": [ { "createRelation": "INSIDE", "from": "located", "to": "matched_pobj", "provenance": true } ],
+      "examples": [
+        { "sentence": "The dog is in the house.", "expect": [ "INSIDE: {dog, house}" ] },
+        { "sentence": "Dustin put the ball in the box.", "expect": [ "INSIDE: {ball, box}" ], "reject": [ "INSIDE: {Dustin, box}" ] }
+      ]
     },
     {
       "scriptId": "above_space", "primeType": "ABOVE", "category": "Space",
       "description": "above / over.",
-      "conditions": [ { "test": "preposition", "role": "verb", "lemmas": [ "above", "over" ] } ],
-      "actions": [ { "createRelation": "ABOVE", "from": "subject", "to": "matched_pobj", "provenance": true } ],
+      "conditions": [ { "test": "preposition", "lemmas": [ "above", "over" ] } ],
+      "actions": [ { "createRelation": "ABOVE", "from": "located", "to": "matched_pobj", "provenance": true } ],
       "examples": [ { "sentence": "The bird is above the tree.", "expect": [ "ABOVE: {bird, tree}" ] } ]
     },
     {
       "scriptId": "below_space", "primeType": "BELOW", "category": "Space",
       "description": "below / under / beneath / underneath.",
-      "conditions": [ { "test": "preposition", "role": "verb", "lemmas": [ "below", "under", "beneath", "underneath" ] } ],
-      "actions": [ { "createRelation": "BELOW", "from": "subject", "to": "matched_pobj", "provenance": true } ],
+      "conditions": [ { "test": "preposition", "lemmas": [ "below", "under", "beneath", "underneath" ] } ],
+      "actions": [ { "createRelation": "BELOW", "from": "located", "to": "matched_pobj", "provenance": true } ],
       "examples": [ { "sentence": "The cat is under the table.", "expect": [ "BELOW: {cat, table}" ] } ]
     },
     {
       "scriptId": "far_space", "primeType": "FAR", "category": "Space",
       "description": "far from / far away from.",
-      "conditions": [ { "test": "preposition", "role": "verb", "lemmas": [ "far from", "far away from" ] } ],
-      "actions": [ { "createRelation": "FAR", "from": "subject", "to": "matched_pobj", "provenance": true } ],
+      "conditions": [ { "test": "preposition", "lemmas": [ "far from", "far away from" ] } ],
+      "actions": [ { "createRelation": "FAR", "from": "located", "to": "matched_pobj", "provenance": true } ],
       "examples": [ { "sentence": "Ohio is far from Paris.", "expect": [ "FAR: {Ohio, Paris}" ] } ]
     },
     {
       "scriptId": "near_space", "primeType": "NEAR", "category": "Space",
       "description": "near / close to / by / next to.",
-      "conditions": [ { "test": "preposition", "role": "verb", "lemmas": [ "near", "close to", "by", "next to" ] } ],
-      "actions": [ { "createRelation": "NEAR", "from": "subject", "to": "matched_pobj", "provenance": true } ],
+      "conditions": [ { "test": "preposition", "lemmas": [ "near", "close to", "by", "next to" ] } ],
+      "actions": [ { "createRelation": "NEAR", "from": "located", "to": "matched_pobj", "provenance": true } ],
       "examples": [ { "sentence": "Dustin lives near the park.", "expect": [ "NEAR: {Dustin, park}" ] } ]
     },
     {
       "scriptId": "side_space", "primeType": "SIDE", "category": "Space",
       "description": "beside / next to / on the side of.",
-      "conditions": [ { "test": "preposition", "role": "verb", "lemmas": [ "beside", "next to", "on the side of" ] } ],
-      "actions": [ { "createRelation": "SIDE", "from": "subject", "to": "matched_pobj", "provenance": true } ],
+      "conditions": [ { "test": "preposition", "lemmas": [ "beside", "next to", "on the side of" ] } ],
+      "actions": [ { "createRelation": "SIDE", "from": "located", "to": "matched_pobj", "provenance": true } ],
       "examples": [ { "sentence": "Sundance sat beside Dustin.", "expect": [ "SIDE: {Sundance, Dustin}" ] } ]
+    },
+    {
+      "scriptId": "described_with", "primeType": "MINE", "category": "Possession",
+      "description": "A dog with brown hair: the thing described has it. (\"With\" beside a verb is a tool, and is read by the story.)",
+      "presupposed": true,
+      "conditions": [ { "test": "preposition", "role": "noun", "lemmas": [ "with" ] } ],
+      "actions": [ { "createRelation": "HAS", "from": "with_head", "to": "with_object", "provenance": true } ],
+      "examples": [
+        { "sentence": "Dustin has a dog with brown hair.", "expect": [ "HAS: {Dustin, dog}", "HAS: {dog, hair}" ], "reject": [ "INSTRUMENT: {story:have, hair}" ] },
+        { "sentence": "Rex is a dog with brown hair.", "expect": [ "IS: {Rex, dog}", "HAS: {Rex, hair}" ] }
+      ]
     },
 
     // =====================================================================================

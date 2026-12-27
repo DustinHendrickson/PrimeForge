@@ -98,7 +98,7 @@ public class QueryService : IQueryService
     public async Task<GroundingContext> BuildContextAsync(string text, int maxDepth = 2, double threshold = 0.01, int maxFacts = 25)
     {
         // A throwaway discourse: reading the prompt must not change the graph or any conversation's referents
-        var reading = _reading.Compile(text, new DiscourseContext("context"));
+        var reading = await _reading.CompileAsync(text, new DiscourseContext("context"));
         return await BuildContextAsync(reading.Sentences, maxDepth, threshold, maxFacts);
     }
 
@@ -152,7 +152,7 @@ public class QueryService : IQueryService
     private async Task<string> NameAsync(string nodeId)
     {
         var name = (await _edgeRepo.GetNodeAsync(nodeId))?.Name is { Length: > 0 } stored ? stored : nodeId;
-        return name.StartsWith("story:", StringComparison.Ordinal) && name.Length > 6 ? name[6..] : name;
+        return name.StartsWith("story:", StringComparison.Ordinal) && name.Length > 6 ? name[6..] : await Identities.LabelAsync(_edgeRepo, nodeId, name);
     }
 
     /// <summary>What is so now: a car that was sold is not listed as had.</summary>

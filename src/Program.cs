@@ -26,6 +26,12 @@ builder.Services.AddSingleton<IQueryService, QueryService>();
 builder.Services.AddSingleton<IGroundingPayloadBuilder, GroundingPayloadBuilder>();
 // Every run marks the ids it writes, so a graph that outlives the process never mistakes a new referent for an old one
 builder.Services.AddSingleton(_ => new DiscourseStore(DiscourseStore.NewRun()));
+// Readings nobody has settled are kept beside the graph, and last as long as it does
+builder.Services.AddSingleton(services => new InterpretationStore(
+    services.GetRequiredService<ISemanticEdgeRepository>() is not InMemorySemanticEdgeRepository && DataFolder.Resolve(builder.Configuration) is { } folder
+        ? Path.Combine(folder, "interpretations.jsonl") : null));
+builder.Services.AddSingleton<InterpretationService>();
+builder.Services.AddSingleton<IdentityService>();
 builder.Services.AddSingleton<IReadingService, ReadingService>();
 builder.Services.AddSingleton<IQuestionAnswerer, QuestionAnswerer>();
 builder.Services.AddSingleton<ISidecarService, SidecarService>();

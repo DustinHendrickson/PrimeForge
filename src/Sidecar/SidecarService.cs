@@ -46,7 +46,7 @@ public class SidecarService : ISidecarService
         // "I" and "you" are named for who they are, so grounding reads HAS: {dustin, Rex}, not HAS: {I, Rex}.
         var discourse = _reading.Conversation(request.ConversationId, sourceId, addressee);
         (discourse.SpeakerName, discourse.AddresseeName) = (sourceId, addressee);
-        var reading = _reading.Compile(request.Text, discourse);
+        var reading = await _reading.CompileAsync(request.Text, discourse);
         var result = new TurnResult { ConversationId = request.ConversationId, SourceId = sourceId, Role = role };
         // Facts this turn wrote for the first time: the model has the message itself, so the prompt needs only the rest
         var fresh = new HashSet<string>(StringComparer.Ordinal);
@@ -57,7 +57,8 @@ public class SidecarService : ISidecarService
                 SentenceId = sentence.SentenceId,
                 Text = sentence.Text,
                 Mood = sentence.RgTree.Mood,
-                StoryStorage = sentence.StoryStorage
+                StoryStorage = sentence.StoryStorage,
+                Unread = sentence.Unread
             };
             result.Sentences.Add(turn);
             if (turn.Mood == "interrogative")
@@ -71,6 +72,9 @@ public class SidecarService : ISidecarService
                 turn.Action = Decide(turn.Check, model, request.WriteContradicted);
                 if (turn.Action == TurnActions.Remembered)
                 {
+                    turn.Unclear = UnclearSentence.Of(sentence.Interpretation);
+                    turn.Assumed = sentence.Choices.Where(c => c.Assumed)
+                        .Select(c => new AssumedIdentity { Name = c.Words, As = c.TextOf(c.Chosen), EntityId = c.Chosen, SentenceId = sentence.SentenceId }).ToList();
                     var written = await _reading.WriteAsync(sentence, sourceId, reliability);
                     var texts = reading.Sentences.Select(s => s.Text).ToHashSet(StringComparer.Ordinal);
                     foreach (var edge in written.Asserted.Select(a => a.Edge).Where(e => e.Sources.All(s => s.SourceId == sourceId && texts.Contains(s.RawText))))
@@ -125,7 +129,7 @@ public class SidecarService : ISidecarService
             New = checks.Count(c => c.Verdict == ClaimVerdicts.New),
             Qualified = checks.Count(c => c.Verdict is ClaimVerdicts.Possible or ClaimVerdicts.Partly or ClaimVerdicts.Disputed),
             Questions = answers.Count,
-            Answered = answers.Count(a => a.Verdict != Verdicts.Unknown),
+            Answered = answers.Count(a => a.Verdict is not (Verdicts.Unknown or Verdicts.Depends)),
             Remembered = sentences.Count(s => s.Action == TurnActions.Remembered),
             HeldBack = sentences.Count(s => s.Action == TurnActions.HeldBack)
         };
@@ -151,6 +155,8 @@ public class SidecarService : ISidecarService
             foreach (var s in conflicts) text.AppendLine($"- \"{s.Text}\" {s.Check!.Text}{Confidence(s.Check.Confidence)}");
         }
 
+        AppendUnclear(text, result);
+
         // Word meanings (brown is a color, a dog is something) are known to any reader: leave them out of the prompt
         var facts = result.Context?.Facts.Where(f => !fresh.Contains(f.EdgeId) && f.Sources.Any(source => source != "lexicon")).ToList() ?? new List<GroundedFact>();
         if (facts.Count > 0)
@@ -159,6 +165,18 @@ public class SidecarService : ISidecarService
             foreach (var f in facts) text.AppendLine($"- {f.Line}{(f.When != null ? $" [{f.When}]" : string.Empty)} ({f.Confidence.ToString("0.00", CultureInfo.InvariantCulture)}; {string.Join(", ", f.Sources)})");
         }
         return Block(text);
+    }
+
+    private static void AppendUnclear(StringBuilder text, TurnResult result)
+    {
+        var unclear = result.Sentences.Where(s => s.Unclear != null).ToList();
+        if (unclear.Count == 0) return;
+        text.AppendLine("Can be read more than one way (assume neither; ask if it matters):");
+        foreach (var s in unclear)
+        {
+            text.AppendLine(s.Unclear!.TooMany ? $"- \"{s.Text}\": too many readings to list"
+                : $"- \"{s.Text}\": {string.Join("; ", s.Unclear.Choices.Select(c => $"“{c.Words}”: {string.Join(" or ", c.Options.Select(o => o.Text))}?"))}");
+        }
     }
 
     /// <summary>What memory disagrees with in the reply: to show next to it, or to send back for a correction.</summary>
@@ -181,6 +199,7 @@ public class SidecarService : ISidecarService
             text.AppendLine("Memory is split on:");
             foreach (var s in disputed) text.AppendLine($"- \"{s.Text}\" {s.Check!.Text}");
         }
+        AppendUnclear(text, result);
         return Block(text);
     }
 

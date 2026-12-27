@@ -75,6 +75,13 @@ public class SyntaxParser : ISyntaxParser
             ? new SyntaxTreeNode { NodeId = "n0", DepRole = "root" }
             : ParseClause(tokens, "root", inheritedSubject: null, imperative: mood == "imperative");
 
+        var read = Flatten(root).SelectMany(n => Enumerable.Range(n.TokenStart, Math.Max(1, n.TokenEnd - n.TokenStart + 1))).ToHashSet();
+        // The "named" of "a dog named Rex" is read: it is what joins the two
+        var joined = Flatten(root).Any(n => n.DepRole == "appos");
+        root.Features["unread"] = string.Join(" ", tokens
+            .Where(t => (t.IsNominal || t.IsVerb || t.IsAdjective) && !read.Contains(t.Index) && !(joined && t.Text.ToLowerInvariant() is "named" or "called"))
+            .Select(t => t.Text)
+            .Concat(Flatten(root).Where(n => n.DepRole == "dep").Select(n => n.Label)).Distinct());
         root.Features["mood"] = mood;
         root.Features["text"] = Tokenizer.Detokenize(words);
         if (whWord != null) root.Features["wh"] = whWord;
@@ -102,6 +109,8 @@ public class SyntaxParser : ISyntaxParser
         }
         return kept.Any(IsVerbal) ? kept : tokens;
     }
+
+    private static IEnumerable<SyntaxTreeNode> Flatten(SyntaxTreeNode node) => node.Children.SelectMany(Flatten).Prepend(node);
 
     // ------------------------------------------------------------------ questions
 
@@ -155,6 +164,10 @@ public class SyntaxParser : ISyntaxParser
         return list;
     }
 
+    /// <summary>"the teacher" right after a name, with something still to be said of him: "Is Dustin the teacher tired?", not "Is Dustin the teacher?".</summary>
+    private static bool DescribesName(List<TaggedToken> toks, int i) =>
+        i + 2 < toks.Count && toks[i].Lower == "the" && toks[i + 1].Tag == "NN" && (toks[i + 2].IsVerb || toks[i + 2].Tag == "MD" || toks[i + 2].IsAdjective || toks[i + 2].Tag is "DT" or "IN" && toks[i + 2].Lower != "of");
+
     /// <summary>End (exclusive) of the noun phrase starting at 0: determiners/adjectives, then one head (name, nouns or pronoun), plus 's chains.</summary>
     private static int FirstNounPhraseEnd(List<TaggedToken> list)
     {
@@ -172,6 +185,13 @@ public class SyntaxParser : ISyntaxParser
             }
             if (j == startHead) return Math.Max(j, 1);
             if (j < list.Count && list[j].Tag == "POS") { j++; continue; }
+            if (proper && DescribesName(list, j)) return j + 2;
+            // "Is my brother Dustin tired?": the name is part of the subject when more follows it, but not in "Is the capital Paris?"
+            if (!proper && list[j - 1].Tag == "NN" && j + 1 < list.Count && list[j].Tag == "NNP" && list[j + 1].Text is not ("?" or "." or ","))
+            {
+                while (j < list.Count && list[j].Tag == "NNP") j++;
+                return j;
+            }
             // "Can dogs and cats live together?" — a coordinated subject is one noun phrase
             if (j + 1 < list.Count && list[j].Tag == "CC" && StartsNounPhrase(list[j + 1])) { j++; continue; }
             return j;
@@ -768,6 +788,13 @@ public class SyntaxParser : ISyntaxParser
             np.PossessivePronoun = null;
             np.Determiners.Clear();
             np = name;
+        }
+
+        // "Dustin the teacher lives in Texas": before the verb, the description belongs to the name
+        else if (np.Head.Tag == "NNP" && DescribesName(toks, i) && !toks.Take(start).Any(t => t.IsVerb || t.Tag == "MD"))
+        {
+            np.Appositive = new NounPhrase { Head = toks[i + 1], HeadTokens = new List<TaggedToken> { toks[i + 1] } };
+            i += 2;
         }
 
         // Possessive chain: Dustin 's dog

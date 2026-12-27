@@ -211,7 +211,7 @@ public static class ReadingGate
     }
 
     /// <summary>The facts a sentence would add: not the story scaffolding, not word meanings from the lexicon.</summary>
-    public static List<TripleFact> Claims(SentenceReading sentence) => sentence.Result.Triples
+    public static List<TripleFact> Claims(SentenceReading sentence, bool settled = false) => (settled ? sentence.Settled : sentence.Result).Triples
         .Where(t => !t.IsStoryEdge && t.Metadata.GetValueOrDefault("lexical") != "true" && t.ResolvedSubjectId != t.ResolvedObjectId)
         // "the flippers" is an instance of flipper: bookkeeping, not something the sentence says
         .Where(t => !string.Equals(t.Subject, t.Object, StringComparison.OrdinalIgnoreCase))

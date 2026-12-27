@@ -170,6 +170,11 @@ public class ScriptEngine : IScriptEngine
 
             // 1. Resolve nouns (subjects first so pronouns in objects can find them)
             CollectNouns(clause);
+            foreach (var prep in tree.Prepositions.Concat(clause.Nouns.SelectMany(n => n.Noun.Prepositions)))
+            {
+                if (prep.Object != null && (prep.Preposition is "in" or "at" or "inside" or "into" || prep.Preposition is "to" or "from" && verb?.Prime == "MOVE"))
+                    clause.Reading.PlaceNouns.Add(prep.Object.NodeId);
+            }
             foreach (var (noun, slot, _) in clause.Nouns)
             {
                 var resolved = clause.Resolved[noun] = _resolver.Resolve(noun, slot, clause.Reading);
@@ -349,8 +354,10 @@ public class ScriptEngine : IScriptEngine
             }
 
             foreach (var n in tree.Subjects) Add(n, NounSlot.Subject, "subject");
+            // "Dustin gave Maria her book": her can mean Maria, who comes first
+            foreach (var n in tree.IndirectObjects.Where(n => n.IsProperNoun)) Add(n, NounSlot.IndirectObject, "indirect_object");
             foreach (var n in tree.DirectObjects) Add(n, NounSlot.Object, "object");
-            foreach (var n in tree.IndirectObjects) Add(n, NounSlot.IndirectObject, "indirect_object");
+            foreach (var n in tree.IndirectObjects.Where(n => !n.IsProperNoun)) Add(n, NounSlot.IndirectObject, "indirect_object");
             foreach (var n in tree.Complements.Where(c => !c.IsAdjective)) Add(n, NounSlot.Complement, "complement");
             foreach (var n in tree.Complements.Where(c => c.IsAdjective && c.Than != null)) Add(n.Than!, NounSlot.Than, "than");
             // Standards of comparison ("like a wolf", "the same as Max") refer to kinds or individuals, never new referents
@@ -711,6 +718,14 @@ public class ScriptEngine : IScriptEngine
             return null;
         }
 
+        /// <summary>What a noun's own phrase describes: the noun, or in "Rex is a dog with brown hair" the one said to be that.</summary>
+        private static IReadOnlyList<RgNoun> Described(Clause clause, RgPreposition prep)
+        {
+            var head = clause.Nouns.Select(n => n.Noun).FirstOrDefault(n => n.Prepositions.Contains(prep));
+            if (head == null) return Array.Empty<RgNoun>();
+            return clause.Reading.IsBe && clause.Tree.Complements.Contains(head) && Node(clause, head)?.Scope == EdgeScope.Typical ? clause.Tree.Subjects : new[] { head };
+        }
+
         /// <summary>Paired references (possessor→possessed, of_head→of_object, subject→than, first_subject→other_subjects).</summary>
         private List<(RefNode, RefNode)>? PairRefs(string? from, string? to, Clause clause, Match match)
         {
@@ -735,6 +750,34 @@ public class ScriptEngine : IScriptEngine
                             var obj = Node(clause, prep.Object!);
                             if (head == null || obj == null) continue;
                             pairs.Add(from == "of_head" ? (head, obj) : (obj, head));
+                        }
+                    }
+                    return pairs;
+                case ("located", "matched_pobj"):
+                    foreach (var prep in match.Preps.Where(p => p.Object != null))
+                    {
+                        // "put the book on the table": the book is on it, not whoever put it there
+                        var ofVerb = clause.Tree.Prepositions.Contains(prep);
+                        var located = !ofVerb ? Described(clause, prep)
+                            : Lexicon.PlacementVerbs.Contains(clause.Reading.VerbLemma) && clause.Tree.DirectObjects.Count > 0 ? clause.Tree.DirectObjects
+                            : clause.Tree.Subjects;
+                        foreach (var noun in located)
+                        {
+                            // "a book on birds", "cats in houses": only one thing at one place is somewhere
+                            if (Node(clause, noun) is not { } thing || Node(clause, prep.Object!) is not { } place) continue;
+                            if (!ofVerb && (thing.Scope != EdgeScope.Instance || place.Scope != EdgeScope.Instance
+                                || Lexicon.InNounClass(noun.Lemma, "words") || Lexicon.InNounClass(prep.Object!.Lemma, "time"))) continue;
+                            pairs.Add((thing, place));
+                        }
+                    }
+                    return pairs;
+                case ("with_head", "with_object"):
+                    foreach (var prep in match.Preps.Where(p => p.Object is { IsProperNoun: false, IsPronoun: false } o && !Lexicon.InNounClass(o.Lemma, "person")))
+                    {
+                        foreach (var noun in Described(clause, prep))
+                        {
+                            if (Node(clause, noun) is { } holder && Node(clause, prep.Object!) is { } held
+                                && (holder.Scope == EdgeScope.Instance || clause.Tree.Subjects.Contains(noun))) pairs.Add((holder, held));
                         }
                     }
                     return pairs;

@@ -239,6 +239,7 @@ function sentenceOutcomeRow(sentence) {
     el('div', null,
       el('div', { class: 'said', text: sentence.text }),
       used && sentence.facts.length ? factCodes(sentence.facts) : null,
+      choicesBlock(sentence.unclear),
       sentence.check && sentence.outcome !== 'learned' ? el('div', { class: 'meta' }, 'Memory: ', el('code', { text: reasoning(sentence.check) })) : null,
       sentence.reason ? el('div', { class: 'meta' }, sentence.explanation || sentence.reason, sentence.detail ? el('span', { class: 'tag', text: ` (${sentence.detail})` }) : null) : null,
       !used && sentence.facts.length ? el('details', { class: 'more' }, el('summary', { text: 'What it would have taken from it' }), factCodes(sentence.facts)) : null,

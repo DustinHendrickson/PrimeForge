@@ -4,18 +4,13 @@ namespace PrimeForge;
 /// Persistence for reinforced semantic edges. UpsertAndReinforceAsync is atomic per edge:
 /// an edge that already exists (same from / type / to) is reinforced, never duplicated.
 /// </summary>
-public interface ISemanticEdgeRepository
+public interface ISemanticEdgeRepository : IFactReader
 {
     Task EnsureSchemaAsync();
 
     Task<SemanticEdge> UpsertAndReinforceAsync(EdgeUpsertRequest request);
 
     Task<SemanticEdge?> GetEdgeAsync(string fromNodeId, string type, string toNodeId);
-
-    Task<SemanticNode?> GetNodeAsync(string nodeId);
-
-    /// <summary>All edges touching the node, in either direction, ordered by edge id.</summary>
-    Task<IReadOnlyList<SemanticEdge>> GetEdgesForNodeAsync(string nodeId);
 
     /// <summary>Typical nodes the instance IS, ordered by id (dog-42 IS dog -> "dog").</summary>
     Task<IReadOnlyList<string>> GetTypicalsOfAsync(string instanceNodeId);

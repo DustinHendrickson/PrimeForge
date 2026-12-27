@@ -17,6 +17,7 @@ public class SemanticCompiler : ISemanticCompiler
     public SemanticResult Compile(RgTreeDto rgTree, DiscourseContext discourse)
     {
         var result = new SemanticResult();
+        Attachments.Apply(rgTree, _scriptRepo.GetAllMolecules(), discourse.Pass);
         _scriptEngine.Evaluate(rgTree, _scriptRepo.GetAllScripts(), result, discourse);
         return result;
     }

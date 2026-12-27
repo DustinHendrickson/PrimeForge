@@ -6,8 +6,11 @@ namespace PrimeForge;
 /// </summary>
 public interface IReadingService
 {
-    /// <summary>Compiles text to meaning without touching the graph (for previews, tests and context lookups).</summary>
+    /// <summary>Compiles text to meaning by itself: names mean whoever this text calls that (for trying scripts, and tests).</summary>
     ReadResult Compile(string text, DiscourseContext discourse);
+
+    /// <summary>Compiles text against memory, without writing to it: a name means one of those known by it, or someone new.</summary>
+    Task<ReadResult> CompileAsync(string text, DiscourseContext discourse);
 
     /// <summary>Compiles text and writes it to the graph as assertions from the request's source.</summary>
     Task<ReadResult> ReadAsync(ReadRequest request);
@@ -69,6 +72,22 @@ public class SentenceReading
     public string SyntaxTree { get; set; } = string.Empty;
 
     public RgTreeDto RgTree { get; set; } = new();
+
+    /// <summary>The whole of the reading taken first. While Interpretation is open, only Settled may be stored.</summary>
     public SemanticResult Result { get; set; } = new();
+
+    /// <summary>What every reading of the sentence says: the same as Result when there is only one.</summary>
+    public SemanticResult Settled { get; set; } = new();
+
+    /// <summary>Where the sentence could be read more than one way, and what settled it, if anything did.</summary>
+    public List<Choice> Choices { get; set; } = new();
+
+    /// <summary>Set when the readings say different things and nothing decides between them.</summary>
+    public Interpretation? Interpretation { get; set; }
+
+    /// <summary>Words the grammar found no place for: the sentence was only partly read.</summary>
+    public List<string> Unread { get; set; } = new();
+
+    /// <summary>The settled facts, one line each.</summary>
     public List<string> StoryStorage { get; set; } = new();
 }

@@ -14,8 +14,9 @@ public interface ISemanticGraphService
         ReinforcementSignal signal, EdgeSource? source = null);
 
     /// <summary>Writes every triple in the result, then reinforces pre-existing edges among co-mentioned concepts.</summary>
+    /// <param name="saidAt">When the sentence was said, if that was not now (its reading was settled later).</param>
     Task<SemanticResultReinforcement> ApplySemanticResultAsync(SemanticResult result, string sourceId, string rawText, double? reliability = null,
-        DocumentRef? document = null);
+        DocumentRef? document = null, DateTime? saidAt = null);
 }
 
 public class EdgeReinforcementResult

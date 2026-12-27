@@ -38,6 +38,9 @@ public class ReinforcementConfig
     // --- Spreading activation ---
     /// <summary>Multiplier applied per hop, on top of the edge's retrieval probability.</summary>
     public double SpreadHopDecay { get; set; } = 0.5;
+    /// <summary>How many things a conversation keeps in focus at once (Miller: seven, plus or minus two).</summary>
+    public int FocusCapacity { get; set; } = Focus.DefaultCapacity;
+
     public double SeedActivation { get; set; } = 1.0;
 
     /// <summary>

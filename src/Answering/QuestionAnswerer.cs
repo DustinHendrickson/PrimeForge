@@ -27,10 +27,12 @@ public class QuestionAnswerer : IQuestionAnswerer
     private readonly ISemanticGraphService _graph;
     private readonly IClock _clock;
     private readonly ReinforcementConfig _config;
+    private readonly InterpretationStore _interpretations;
 
     public QuestionAnswerer(IReadingService reading, DiscourseStore discourses, ISemanticEdgeRepository repository,
-        ISemanticGraphService graph, IClock clock, ReinforcementConfig config)
+        ISemanticGraphService graph, IClock clock, ReinforcementConfig config, InterpretationStore? interpretations = null)
     {
+        _interpretations = interpretations ?? new InterpretationStore();
         _reading = reading;
         _discourses = discourses;
         _repository = repository;
@@ -43,9 +45,9 @@ public class QuestionAnswerer : IQuestionAnswerer
     {
         var discourse = Snapshot(request.ConversationId, request.SpeakerId, request.AddresseeId, "ask");
         var result = new AskResult();
-        foreach (var sentence in _reading.Compile(request.Question, discourse).Sentences.Where(s => s.RgTree.Mood == "interrogative"))
+        foreach (var sentence in (await _reading.CompileAsync(request.Question, discourse)).Sentences.Where(s => s.RgTree.Mood == "interrogative"))
         {
-            var answer = await new Session(_repository, _config.DecidingReliability).AnswerAsync(sentence);
+            var answer = await AnswerAsync(sentence);
             if (request.Reinforce) await ReinforceAsync(answer, request.SourceId);
             result.Answers.Add(answer);
         }
@@ -57,14 +59,146 @@ public class QuestionAnswerer : IQuestionAnswerer
         // Every sentence is compiled (so later pronouns resolve), but only statements assert anything
         var discourse = Snapshot(request.ConversationId, request.SpeakerId, request.AddresseeId, "check");
         var result = new CheckResult();
-        foreach (var sentence in _reading.Compile(request.Text, discourse).Sentences.Where(s => s.RgTree.Mood == "declarative"))
+        foreach (var sentence in (await _reading.CompileAsync(request.Text, discourse)).Sentences.Where(s => s.RgTree.Mood == "declarative"))
             result.Sentences.Add(await CheckAsync(sentence));
         return result;
     }
 
-    public Task<Answer> AnswerAsync(SentenceReading question) => new Session(_repository, _config.DecidingReliability).AnswerAsync(question);
+    /// <summary>
+    /// A question that can itself be read more than one way ("Is she tired?") is answered each way. One answer for all of
+    /// them is the answer; otherwise it says what it depends on.
+    /// </summary>
+    public async Task<Answer> AnswerAsync(SentenceReading question)
+    {
+        if (question.Interpretation is not { } own) return await AnswerFromMemoryAsync(question, question.Result, new Dictionary<string, string>());
+        var answers = new List<(string If, Answer Answer)>();
+        foreach (var variant in own.Variants) answers.Add((own.Describe(variant), await AnswerFromMemoryAsync(question, variant.Result, Meant(own, variant))));
+        if (!own.TooMany && SameAnswer(answers)) return answers[0].Answer;
+        return Depends(answers[0].Answer, answers.SelectMany(a => a.Answer.Readings.Count > 0
+            ? a.Answer.Readings.Select(r => new AnswerReading { If = $"{a.If}, and {r.If}", Verdict = r.Verdict, Text = r.Text, InterpretationId = r.InterpretationId, Sentence = r.Sentence })
+            : new[] { ReadingOf(a.If, a.Answer) }).ToList());
+    }
 
-    public Task<SentenceCheck> CheckAsync(SentenceReading statement) => new Session(_repository, _config.DecidingReliability).CheckAsync(statement);
+    /// <summary>
+    /// What is settled answers first. Only when that says nothing are the open sentences asked: what would each reading
+    /// answer? If all agree, that is the answer whichever was meant.
+    /// </summary>
+    /// <param name="meant">What the question itself takes open words to mean, by the choice that first asked it.</param>
+    private async Task<Answer> AnswerFromMemoryAsync(SentenceReading question, SemanticResult reading, IReadOnlyDictionary<string, string> meant)
+    {
+        var open = _interpretations.Open();
+        var settled = await new Session(Suppose(open, meant), _config.DecidingReliability).AnswerAsync(question, reading);
+        if (settled.Verdict != Verdicts.Unknown) return settled;
+
+        var asked = reading.Triples.SelectMany(t => new[] { t.ResolvedSubjectId, t.ResolvedObjectId }).Where(id => !IsStory(id)).ToHashSet(StringComparer.Ordinal);
+        var readings = new List<AnswerReading>();
+        var weighed = new HashSet<string>(meant.Keys, StringComparer.Ordinal);
+        foreach (var item in open)
+        {
+            var possible = item.Possible.Where(v => Agrees(Meant(item, v), meant)).ToList();
+            // Sentences that go with the same choice ("the same Dustin") are weighed together, once
+            if (possible.Count < 2 || Meant(item, possible[0]).Keys.All(weighed.Contains)) continue;
+            if (!possible.Select(v => Meant(item, v)).SelectMany(m => open.SelectMany(o => o.Possible.Where(v => Agrees(Meant(o, v), m) && Meant(o, v).Keys.Any(m.ContainsKey)))).SelectMany(v => v.Facts)
+                .Any(f => asked.Contains(f.ResolvedSubjectId) || asked.Contains(f.ResolvedObjectId))) continue;
+            var answers = new List<(string If, Answer Answer)>();
+            foreach (var variant in possible)
+            {
+                var both = new Dictionary<string, string>(meant);
+                foreach (var (choice, option) in Meant(item, variant)) both[choice] = option;
+                answers.Add((item.Describe(variant), await new Session(Suppose(open, both), _config.DecidingReliability).AnswerAsync(question, reading)));
+            }
+            // A reading that decides nothing can still have something to say: "only reported: Anna says..."
+            if (answers.All(a => a.Answer.Verdict == Verdicts.Unknown && a.Answer.Context.Count <= settled.Context.Count)) continue;
+            weighed.UnionWith(Meant(item, possible[0]).Keys);
+            if (!item.TooMany && SameAnswer(answers)) return answers[0].Answer;
+            readings.AddRange(answers.Select(a =>
+            {
+                var one = ReadingOf(a.If, a.Answer);
+                (one.InterpretationId, one.Sentence) = (item.Id, item.Sentence);
+                return one;
+            }));
+        }
+        return readings.Count == 0 ? settled : Depends(settled, readings);
+    }
+
+    /// <summary>Memory as it would be if the open words meant this: every sentence that leaves only one reading of is taken that way.</summary>
+    private IFactReader Suppose(IReadOnlyList<Interpretation> open, IReadOnlyDictionary<string, string> meant)
+    {
+        IFactReader memory = _repository;
+        if (meant.Count == 0) return memory;
+        foreach (var item in open)
+        {
+            var possible = item.Possible.Where(v => Agrees(Meant(item, v), meant)).ToList();
+            if (possible.Count == 1 && Meant(item, possible[0]).Keys.Any(meant.ContainsKey)) memory = new ReadingOverlay(memory, item, possible[0]);
+        }
+        return memory;
+    }
+
+    /// <summary>What a reading takes each open word to mean, by the choice that first asked it: the "he" of three sentences is one question.</summary>
+    private Dictionary<string, string> Meant(Interpretation item, SentenceVariant variant)
+    {
+        var meant = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var choice in item.Choices.Where(c => c.Status == ChoiceStatuses.Open && variant.Selection.ContainsKey(c.Id)))
+        {
+            var (first, key) = (choice, $"{item.Id}|{choice.Id}");
+            for (var steps = 0; steps < 100 && first.Follows is { } before; steps++)
+            {
+                var at = before.IndexOf('|');
+                if (_interpretations.Find(before[..at])?.Choices.FirstOrDefault(c => c.Id == before[(at + 1)..]) is not { } earlier) break;
+                (first, key) = (earlier, before);
+            }
+            meant[key] = variant.Selection[choice.Id];
+        }
+        return meant;
+    }
+
+    private static bool Agrees(IReadOnlyDictionary<string, string> one, IReadOnlyDictionary<string, string> other) =>
+        one.All(m => !other.TryGetValue(m.Key, out var option) || option == m.Value);
+
+    private static bool SameAnswer(List<(string If, Answer Answer)> answers) => answers
+        .Select(a => $"{a.Answer.Verdict}|{string.Join(",", a.Answer.Context.Select(c => c.Line))}|{a.Answer.Count}|{string.Join(",", a.Answer.Items.Select(i => i.NodeId).OrderBy(i => i, StringComparer.Ordinal))}|{string.Join(";", a.Answer.Readings.Select(r => r.If + r.Verdict))}")
+        .Distinct().Count() == 1;
+
+    private static AnswerReading ReadingOf(string condition, Answer answer) => new()
+    {
+        If = condition, Verdict = answer.Verdict,
+        // "Unknown; only reported: ..." → what was reported; a plain yes or no needs no more than the word here
+        Text = answer.Verdict == Verdicts.Answered ? answer.Text
+            : answer.Verdict == Verdicts.Unknown && answer.Text.StartsWith("Unknown; ", StringComparison.Ordinal) ? answer.Text["Unknown; ".Length..].TrimEnd('.')
+            : answer.Verdict
+    };
+
+    /// <summary>Readings that all leave the question open still answer "unknown": there is nothing to depend on but what was reported.</summary>
+    private static Answer Depends(Answer like, List<AnswerReading> readings) => new()
+    {
+        Question = like.Question, SentenceId = like.SentenceId, WhWord = like.WhWord, Goals = like.Goals, Context = like.Context,
+        Verdict = readings.All(r => r.Verdict == Verdicts.Unknown) ? Verdicts.Unknown : Verdicts.Depends, Readings = readings,
+        Text = $"{(readings.All(r => r.Verdict == Verdicts.Unknown) ? "Unknown" : "Depends")}: "
+            + string.Join("; ", readings.Select(r => $"{r.Text} if {r.If}"))
+            + string.Concat(readings.Select(r => r.Sentence).Where(s => s.Length > 0).Distinct().Select(s => $" (in \"{s}\")"))
+    };
+
+    /// <summary>
+    /// An unclear statement is contradicted, or already known, only if it is so however it was meant. Otherwise what every
+    /// reading says is checked, and the rest is new.
+    /// </summary>
+    public async Task<SentenceCheck> CheckAsync(SentenceReading statement)
+    {
+        Task<SentenceCheck> Check(SemanticResult result) => new Session(_repository, _config.DecidingReliability).CheckAsync(statement, result);
+        if (statement.Interpretation is not { } open) return await Check(statement.Result);
+        if (!open.TooMany)
+        {
+            var checks = new List<SentenceCheck>();
+            foreach (var variant in open.Variants) checks.Add(await Check(variant.Result));
+            if (checks[0].Verdict != ClaimVerdicts.New && checks.All(c => c.Verdict == checks[0].Verdict)) return checks[0];
+        }
+        var settled = await Check(statement.Settled);
+        if (settled.Verdict is ClaimVerdicts.Contradicted or ClaimVerdicts.Disputed) return settled;
+        var added = settled.Claims.Where(c => c.Verdict == ClaimVerdicts.New).Select(c => c.Claim).ToList();
+        (settled.Verdict, settled.Confidence) = (ClaimVerdicts.New, 0);
+        settled.Text = added.Count > 0 ? $"New: {string.Join("; ", added)}" : "New: it can be read more than one way.";
+        return settled;
+    }
 
     /// <summary>A copy of the conversation to read in: pronouns resolve as they would there, and the conversation is untouched.</summary>
     private DiscourseContext Snapshot(string? conversationId, string? speakerId, string? addresseeId, string fallbackId)
@@ -620,7 +754,7 @@ public class QuestionAnswerer : IQuestionAnswerer
 
         private sealed record RoleMatch(Dictionary<string, string> Added, List<Proof> Support, int Level);
 
-        private readonly ISemanticEdgeRepository _repository;
+        private readonly IFactReader _repository;
         private readonly Dictionary<string, IReadOnlyList<SemanticEdge>> _edges = new(StringComparer.Ordinal);
         private readonly Dictionary<string, SemanticNode?> _nodes = new(StringComparer.Ordinal);
         private readonly Dictionary<(string Node, TimeLens Lens), List<Step>> _supertypes = new();
@@ -632,7 +766,7 @@ public class QuestionAnswerer : IQuestionAnswerer
 
         private readonly double _decidingReliability;
 
-        public Session(ISemanticEdgeRepository repository, double decidingReliability)
+        public Session(IFactReader repository, double decidingReliability)
         {
             _repository = repository;
             _decidingReliability = decidingReliability;
@@ -676,10 +810,10 @@ public class QuestionAnswerer : IQuestionAnswerer
             return MostSpecific(weak, context);
         }
 
-        public async Task<Answer> AnswerAsync(SentenceReading sentence)
+        public async Task<Answer> AnswerAsync(SentenceReading sentence, SemanticResult reading)
         {
             var answer = new Answer { Question = sentence.Text, SentenceId = sentence.SentenceId, WhWord = sentence.RgTree.WhWord };
-            var goals = BuildGoals(sentence.Result);
+            var goals = BuildGoals(reading);
             answer.Goals = goals.Select(g => g.ToString()).ToList();
             if (goals.Count == 0)
             {
@@ -712,10 +846,10 @@ public class QuestionAnswerer : IQuestionAnswerer
         /// A statement, checked: its facts are goals exactly as "is it so?" would set them, so a claim is supported or
         /// contradicted by the same evidence and inference that would answer the question.
         /// </summary>
-        public async Task<SentenceCheck> CheckAsync(SentenceReading sentence)
+        public async Task<SentenceCheck> CheckAsync(SentenceReading sentence, SemanticResult reading)
         {
             var check = new SentenceCheck { Sentence = sentence.Text, SentenceId = sentence.SentenceId };
-            var goals = BuildGoals(sentence.Result, claims: true);
+            var goals = BuildGoals(reading, claims: true);
             if (goals.Count == 0)
             {
                 check.Text = "Nothing to check.";
@@ -1776,13 +1910,20 @@ public class QuestionAnswerer : IQuestionAnswerer
 
         // ------------------------------------------------------------------ rendering
 
-        private async Task<string> NameAsync(string id) => (await NodeAsync(id))?.Name is { Length: > 0 } name ? name : id;
+        private async Task<string> NameAsync(string id)
+        {
+            if (_labels.TryGetValue(id, out var label)) return label;
+            var name = (await NodeAsync(id))?.Name is { Length: > 0 } known ? known : id;
+            return _labels[id] = await NodeAsync(id) is { Scope: EdgeScope.Instance } ? await Identities.LabelAsync(_repository, id, name) : name;
+        }
+
+        private readonly Dictionary<string, string> _labels = new(StringComparer.Ordinal);
 
         /// <summary>A node as an answer: referents carry their descriptors ("brown hair"), so they can be told apart.</summary>
         private async Task<string> DescribeAsync(string id)
         {
             var name = await NameAsync(id);
-            if (!id.Contains('#')) return name;
+            if (!id.Contains('#') || Identities.IsName(name)) return name;
             var descriptors = new List<string>();
             foreach (var edge in (await OutAsync(id)).Where(e => e.Type == "DESCRIPTOR").Take(3)) descriptors.Add(await NameAsync(edge.ToNodeId));
             return string.Join(" ", descriptors.Append(name));
@@ -1837,7 +1978,7 @@ public class QuestionAnswerer : IQuestionAnswerer
                     Assertions = edge.Sources.Select(s => new AnswerAssertion
                     {
                         Source = s.SourceId, Sentence = s.RawText, RecordedAt = s.Timestamp, SentenceId = s.Provenance?.SentenceId ?? string.Empty,
-                        Script = s.Provenance?.ScriptId ?? string.Empty, When = s.Provenance?.When?.ToString(), Document = s.Provenance?.DocumentTitle
+                        Script = s.Provenance?.ScriptId ?? string.Empty, When = s.Provenance?.When?.ToString(), ChosenBy = s.Provenance?.ChosenBy, Document = s.Provenance?.DocumentTitle
                     }).ToList(),
                     Note = edge.Type == "EVENT" && IsStory(edge.FromNodeId) ? await DescribeStoryAsync(edge.FromNodeId)
                         : IsStory(edge.ToNodeId) && SplitAttitude(edge.Type) is var (operators, attitude) && Attitudes.Contains(attitude)

@@ -48,6 +48,9 @@ public class DocumentSentence
     /// <summary>What memory said before the sentence was written.</summary>
     public string? Check { get; set; }
     public List<string> EdgeIds { get; set; } = new();
+
+    /// <summary>Set when the sentence can be read more than one way: Facts are then only what every reading says.</summary>
+    public UnclearSentence? Unclear { get; set; }
 }
 
 public class DocumentSummary
@@ -102,9 +105,12 @@ public class LibraryService
     private readonly SemaphoreSlim _oneAtATime = new(1, 1);
     private int _counter;
 
+    private readonly IdentityService? _identities;
+
     public LibraryService(IReadingService reading, IQuestionAnswerer answerer, IPrimeScriptRepository scripts, SourceCatalog catalog,
-        ReviewQueue queue, IClock clock)
+        ReviewQueue queue, IClock clock, IdentityService? identities = null)
     {
+        _identities = identities;
         _reading = reading;
         _answerer = answerer;
         _scripts = scripts;
@@ -156,8 +162,17 @@ public class LibraryService
             };
 
             // The whole document is one discourse: "they" in one sentence can mean the penguins of the one before
-            var reading = _reading.Compile(text, _reading.NewDiscourse($"doc:{id}", source.WitnessId));
             var topic = ReadingGate.TopicOf(title);
+            var discourse = _reading.NewDiscourse($"doc:{id}", source.WitnessId);
+            discourse.Topic = topic;
+            // Read once without memory, to see what is said of each name before deciding whom it means
+            if (_identities != null)
+            {
+                var rehearsal = new DiscourseContext(discourse.DiscourseId, source.WitnessId) { Topic = topic };
+                _reading.Compile(text, rehearsal);
+                await _identities.BindAsync(discourse, rehearsal, title, source.WitnessId);
+            }
+            var reading = await _reading.CompileAsync(text, discourse);
             foreach (var sentence in reading.Sentences.Take(Math.Max(1, request.MaxSentences)))
             {
                 var row = new DocumentSentence
@@ -176,6 +191,9 @@ public class LibraryService
                     continue;
                 }
 
+                row.Facts = sentence.Settled.Triples.Count == sentence.Result.Triples.Count ? row.Facts
+                    : ReadingGate.Claims(sentence, settled: true).Select(t => t.ToString()).Distinct().ToList();
+                row.Unclear = UnclearSentence.Of(sentence.Interpretation);
                 var check = await _answerer.CheckAsync(sentence);
                 row.Check = check.Text.Length > 0 ? check.Text : null;
                 var written = await _reading.WriteAsync(sentence, source.WitnessId, source.Reliability, document);

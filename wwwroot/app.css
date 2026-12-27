@@ -122,6 +122,17 @@ button { cursor: pointer; }
 .said { font-weight: 550; }
 .why { margin-top: 2px; color: var(--ink); }
 .why code, .ev code { font-family: var(--mono); font-size: 12.5px; background: var(--panel); padding: 1px 5px; border-radius: 4px; }
+.readings-ask { margin-top: 8px; }
+.reading-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 4px; }
+.reading-ask .chip { padding: 4px 11px; }
+.reading-ask .chip.picked { background: var(--accent-soft); border-color: var(--accent); font-weight: 600; }
+.reading-ask-text { font-size: 14px; }
+#shared-names { flex: none; max-height: 35%; overflow-y: auto; padding: 0 22px; }
+.shared-name { margin: 6px 0; font-size: 13.5px; }
+.shared-name summary { cursor: pointer; }
+.shared-name li { padding: 4px 0; }
+.shared-name li button { margin-left: 8px; }
+.readings { margin: 4px 0 0; padding-left: 18px; }
 .meta { margin-top: 3px; font-size: 13px; color: var(--muted); }
 .count { margin-top: 2px; font-size: 20px; font-weight: 650; letter-spacing: -0.01em; color: var(--accent-ink); }
 .items { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }

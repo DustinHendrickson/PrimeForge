@@ -30,7 +30,7 @@ public class DemonstrationTests
             new Ask[] { new("Does Dustin have a car?", "yes"), new("What color is Dustin's car?", "red"), new("Is Dustin red?", "unknown", true) }),
         new("Relationship", "My brother John owns a red truck.", "\"My brother\" describes John. The speaker (alice) is \"I\".",
             new Ask[] { new("Who owns the truck?", "John"), new("Is John a brother?", "yes"), new("Who is John's brother?", "unknown", true) },
-            Gap: "\"Brother\" is read as a kind John belongs to, plus a possession between the speaker and John. That he is *the speaker's* brother, and so the speaker his sibling, is not represented (evolution plan, milestone 4)."),
+            Gap: "\"Brother\" is read as a kind John belongs to, plus a possession between the speaker and John. That he is *the speaker's* brother, and so the speaker his sibling, is not represented (evolution plan, milestone 5)."),
         new("Action", "Dustin gave the book to Maria.", "Giving happened, so the state of having changed hands.",
             new Ask[] { new("Who gave the book to Maria?", "Dustin"), new("Does Maria have the book?", "yes"), new("Does Dustin have the book?", "no"), new("Did Dustin have the book?", "yes") }),
         new("Event with a time", "Dustin sold his blue car to Maria yesterday.",
@@ -38,7 +38,7 @@ public class DemonstrationTests
             new Ask[] { new("Does Dustin own the car?", "no"), new("Did Dustin own the car?", "yes"), new("Who owns the car?", "Maria"), new("When did Dustin sell the car?", "yesterday"), new("Does Dustin own a car?", "unknown", true) }),
         new("Event with a direction", "John moved to Texas.", "\"To\" with a verb of motion is where the motion went.",
             new Ask[] { new("Where did John move?", "Texas"), new("Did John move?", "yes"), new("Where is John?", "unknown", true) },
-            Gap: "Moving somewhere does not yet change where someone is: that needs a rule that a new place replaces the old one (milestone 3)."),
+            Gap: "Moving somewhere does not yet change where someone is: that needs a rule that a new place replaces the old one (milestone 4)."),
         new("Simple negation", "Dustin does not have a cat.", "NOT applies to the claim itself; it is a fact of its own, not an attribute of another.",
             new Ask[] { new("Does Dustin have a cat?", "no"), new("Does Dustin have a dog?", "unknown", true) }),
         new("Negated event", "John did not sell the truck.", "An event that did not happen changes nothing.",
@@ -59,12 +59,19 @@ public class DemonstrationTests
             new Ask[] { new("Did Dustin tell Maria that John is tired?", "yes"), new("Is John tired?", "unknown", true), new("Does Maria know that John is tired?", "unknown", true) }),
         new("Attempt", "Dustin tried to buy a car.", "Trying is not doing: the buying is only what he was after.",
             new Ask[] { new("Did Dustin buy a car?", "unknown", true), new("Does Dustin own a car?", "unknown", true) }),
-        new("Ambiguous attachment", "Dustin saw the man with the telescope.", "\"With the telescope\" is attached to the seeing: the telescope is the instrument.",
-            new Ask[] { new("Did Dustin see the man?", "yes"), new("Does the man have the telescope?", "unknown", true) },
-            Gap: "The other reading (the man has the telescope) is dropped without a trace. It should be kept as a candidate and marked unresolved (milestone 2)."),
-        new("Ambiguous pronoun", "Anna told Maria that she was tired.", "\"She\" could be Anna or Maria. One is picked by a fixed order of preference, and the choice is recorded with its rule.",
-            new Ask[] { new("Is Anna tired?", "unknown", true), new("Is Maria tired?", "unknown", true) },
-            Gap: "Only the chosen reading is stored; the alternative is not (milestone 2). Because it is a report, neither reading becomes a fact."),
+        new("Ambiguous attachment", "Dustin saw the man with the telescope.", "None yet. The telescope is what he saw with, or what the man has. The seeing is stored; the rest waits for someone to say.",
+            new Ask[] { new("Did Dustin see the man?", "yes"), new("Does the man have the telescope?", "depends", true) }),
+        new("Ambiguous pronoun", "Anna told Maria that she was tired.", "None yet. \"She\" could be Anna or Maria. That Anna told Maria something is stored; what she said waits. Even then it stays a report, not a fact.",
+            new Ask[] { new("Is Anna tired?", "unknown", true), new("Was Maria tired?", "unknown", true) }),
+        new("Ambiguous pronoun, stated", "He was happy.", "None yet. \"He\" could be John or Bill.",
+            new Ask[] { new("Was John happy?", "depends", true), new("Did John meet Bill?", "yes") },
+            new[] { "John met Bill." }),
+        new("Shared name", "Another Dustin is a teacher.", "\"Another\" says it is someone else, so he gets an entry of his own.",
+            new Ask[] { new("Is Dustin the doctor a teacher?", "unknown", true), new("Where does Dustin the doctor live?", "Ohio"), new("Does the teacher live in Ohio?", "unknown", true) },
+            new[] { "Dustin is a doctor.", "Dustin lives in Ohio." }),
+        new("Shared name, unsettled", "My brother Dustin lives in Texas.", "None yet. The only Dustin known is a doctor, and nothing says he is the speaker's brother. It could be him or another Dustin.",
+            new Ask[] { new("Does Dustin the doctor live in Texas?", "depends", true) },
+            new[] { "Dustin is a doctor." }),
         new("Temporal: past state", "Anna was happy.", "Past tense says it was so then, and nothing about now.",
             new Ask[] { new("Was Anna happy?", "yes"), new("Is Anna happy?", "unknown", true) }),
         new("Temporal: change", "John sold his truck.", "The new sentence ends what the earlier one said, without erasing it.",
@@ -76,7 +83,7 @@ public class DemonstrationTests
             new Ask[] { new("Does John own the truck?", "yes") }),
         new("Conditional", "If it rains, the ground is wet.", "Both halves are wrapped in IF: neither is asserted.",
             new Ask[] { new("Is the ground wet?", "unknown", true), new("Does it rain?", "unknown", true) },
-            Gap: "Told later that it rains, the system does not conclude that the ground is wet: it does not apply conditionals (milestone 5)."),
+            Gap: "Told later that it rains, the system does not conclude that the ground is wet: it does not apply conditionals (milestone 6)."),
         new("Generic and exception", "Penguins cannot fly.", "Said of the kind. The more specific kind wins over the more general one.",
             new Ask[] { new("Can Pingu fly?", "no"), new("Can birds fly?", "yes") }, new[] { "Birds can fly. Penguins are birds. Pingu is a penguin." }),
         new("Contradiction", "John does not own the truck.", "Two plain statements disagree. Neither tells of a change, so neither wins.",
@@ -155,7 +162,7 @@ public class DemonstrationTests
         {
             var c = Cases[i];
             var (graph, reading, before, after) = await ReadAsync(c);
-            var facts = reading.Result.Triples.Where(t => !t.IsStoryEdge && t.Metadata.GetValueOrDefault("lexical") != "true").ToList();
+            var facts = reading.Settled.Triples.Where(t => !t.IsStoryEdge && t.Metadata.GetValueOrDefault("lexical") != "true").ToList();
             Line();
             Line($"## {i + 1}. {c.Kind}");
             Line();
@@ -169,8 +176,17 @@ public class DemonstrationTests
             Line("```");
             Line();
             Line($"**Interpretation chosen:** {c.Interpretation}");
-            foreach (var p in reading.Result.Pronouns) Line($"- \"{p.Word}\" was taken as {p.Name} (rule: `{p.Resolution}`)");
+            var open = reading.Interpretation;
+            foreach (var p in reading.Result.Pronouns.Where(p => open?.Choices.Any(o => o.Kind == ChoiceKinds.Pronoun && o.Words == p.Word.ToLowerInvariant()) != true)) Line($"- \"{p.Word}\" was taken as {p.Name} (rule: `{p.Resolution}`)");
             Line();
+            if (open != null)
+            {
+                Line("**Readings kept open** (nothing here is stored until someone chooses)");
+                Line();
+                foreach (var v in open.Variants)
+                    Line($"- If {open.Describe(v)}: {string.Join(", ", v.Facts.Where(f => f.Metadata.GetValueOrDefault("lexical") != "true").Select(f => $"`{f}`"))}");
+                Line();
+            }
             if (c.Gap != null) Line($"**Known gap:** {c.Gap}\n");
             Line($"**Scripts run:** {Code(facts.SelectMany(Scripts).Where(s => !s.StartsWith("molecule:")))}");
             Line();
@@ -186,7 +202,7 @@ public class DemonstrationTests
             Line("|------|-------|---------|--------|");
             foreach (var t in facts) Line($"| `{t}` | {t.Provenance.When?.ToString() ?? "as stated"} | `{t.Provenance.RuleId}` | `{t.Provenance.ParseNodeId}` |");
             foreach (var s in reading.Result.Stories.Where(s => s.Event.Length > 0))
-                Line($"| event `{string.Join(" ", s.Operators.Append(s.Event))}`: {string.Join(", ", s.Roles.Where(r => r.Key != "EVENT").Select(r => $"{r.Key} {string.Join(" and ", r.Value)}"))} | {s.Tense} | `story_instance` | `{s.InstanceId}` |");
+                Line($"| event `{string.Join(" ", s.Operators.Append(s.Event))}`: {string.Join(", ", s.Roles.Where(r => r.Key != "EVENT" && (open == null || reading.Settled.Triples.Any(t => t.Type == r.Key && t.Subject == s.InstanceId || t.Type == r.Key && t.ResolvedSubjectId == s.InstanceId))).Select(r => $"{r.Key} {string.Join(" and ", r.Value)}"))} | {s.Tense} | `story_instance` | `{s.InstanceId}` |");
             Line();
             Line($"Every one of them is stored with its source (`alice`), the sentence, its id (`{reading.SentenceId}`) and the time it was said ({facts.Select(t => t.Provenance.Timestamp).FirstOrDefault(TestGraph.Start).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)} UTC).");
             Line();

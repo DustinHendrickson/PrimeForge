@@ -102,7 +102,39 @@ public class TurnSentence
     /// <summary>A question, answered from memory.</summary>
     public Answer? Answer { get; set; }
 
+    /// <summary>Set when a statement can be read more than one way: what to ask, and the id to answer with. What depends on it is not in memory yet.</summary>
+    public UnclearSentence? Unclear { get; set; }
+
+    /// <summary>Names taken to mean the only one known by them, though this conversation had not said so.</summary>
+    public List<AssumedIdentity> Assumed { get; set; } = new();
+
+    /// <summary>Words the grammar found no place for.</summary>
+    public List<string> Unread { get; set; } = new();
+
     public List<string> StoryStorage { get; set; } = new();
+}
+
+/// <summary>"Dustin" was taken to be the Dustin already known. Wrong? POST /api/identity/split with these two ids.</summary>
+public class AssumedIdentity
+{
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary>Who it was taken to be, in words: "Dustin (doctor, Ohio)".</summary>
+    public string As { get; set; } = string.Empty;
+    public string EntityId { get; set; } = string.Empty;
+    public string SentenceId { get; set; } = string.Empty;
+}
+
+public class UnclearSentence
+{
+    public string InterpretationId { get; set; } = string.Empty;
+    public List<Choice> Choices { get; set; } = new();
+
+    /// <summary>Too many readings to choose from: it has to be said more simply.</summary>
+    public bool TooMany { get; set; }
+
+    public static UnclearSentence? Of(Interpretation? open) => open == null ? null
+        : new UnclearSentence { InterpretationId = open.Id, Choices = open.Choices, TooMany = open.TooMany };
 }
 
 public class TurnSummary

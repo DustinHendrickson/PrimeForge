@@ -24,9 +24,12 @@ public class TestGraph
         Scripts = scripts ?? Shared.Scripts;
         Compiler = new SemanticCompiler(new ScriptEngine(Clock, Scripts), Scripts);
         Discourses = new DiscourseStore(run);
+        Interpretations = new InterpretationStore();
+        Interpreter = new InterpretationService(Interpretations, Service, Repository, Clock, Discourses);
+        Identity = new IdentityService(Repository, Service, Discourses, Interpretations);
         Reading = new ReadingService(new Normalizer(), new SyntaxParser(new Tokenizer()), new RgTreeBuilder(), Compiler, Service,
-            Discourses, Config);
-        Answerer = new QuestionAnswerer(Reading, Discourses, Repository, Service, Clock, Config);
+            Discourses, Config, Interpretations, Clock, Identity);
+        Answerer = new QuestionAnswerer(Reading, Discourses, Repository, Service, Clock, Config, Interpretations);
         Query = new QueryService(Repository, Activation, Service, Reading, Engine);
         Sidecar = new SidecarService(Reading, Answerer, Query, Service, Config, Clock);
     }
@@ -41,6 +44,9 @@ public class TestGraph
     public SemanticCompiler Compiler { get; }
     public ReadingService Reading { get; }
     public DiscourseStore Discourses { get; }
+    public InterpretationStore Interpretations { get; }
+    public InterpretationService Interpreter { get; }
+    public IdentityService Identity { get; }
     public QuestionAnswerer Answerer { get; }
     public QueryService Query { get; }
     public SidecarService Sidecar { get; }

@@ -1,6 +1,6 @@
 # Architecture assessment
 
-What PrimeForge is today, what was wrong with it, and what to do about it. The plan that follows from this is in [evolution-plan.md](evolution-plan.md); 26 sentences run end to end are in [demonstration.md](demonstration.md).
+What PrimeForge is today, what was wrong with it, and what to do about it. The plan that follows from this is in [evolution-plan.md](evolution-plan.md); 29 sentences run end to end are in [demonstration.md](demonstration.md).
 
 Status words mean exactly this:
 
@@ -29,7 +29,7 @@ In pipeline order. Paths are under `src/`.
 | RgTreeBuilder (`RgTree/`) | The grammatical representation (RG Tree) | syntax tree → `RgTreeDto` | Implemented | Typed, serialisable, free of semantics | Carries no alternatives |
 | Prime Scripts (`PrimeScript/`) | Meaning rules as data | conditions → actions | Implemented: 127 scripts, all 65 primes | Readable; each rule carries tested examples | Condition and reference names are strings, checked when run |
 | Prime molecules (`PrimeScript/`, `Library/MoleculeWorkbench`) | Verbs defined from primes | verb → component facts | Partly implemented: 11 built in, plus user-written ones | Extend the system without code | No input types or optional parts yet (section 4) |
-| ScriptEngine, ReferentResolver (`ScriptEngine/`) | Run the scripts, apply operators, decide who "she" and "the dog" are | RG Tree → triples and stories | Implemented | Operator scope; every fact names its rule | Referent choice is one guess with a recorded rule |
+| ScriptEngine, ReferentResolver (`ScriptEngine/`) | Run the scripts, apply operators, decide who "she" and "the dog" are | RG Tree → triples and stories | Implemented | Operator scope; every fact names its rule | Every rule and open choice is recorded |
 | SemanticCompiler, DiscourseContext (`SemanticCompiler/`) | Compile within a conversation | RG Tree + conversation → `SemanticResult` | Implemented | Compiling is separate from storing, so previews are free | |
 | FactTime (`Provenance/`), FactTimeline (`Answering/`) | When a fact held, and what changed it | assertion → holds now / then | Implemented (new) | Nothing is overwritten | States only; no durations or time zones |
 | Graph stores (`GraphRepository/`) | Keep nodes and edges | edge → stored edge | Implemented: memory, SQLite, Neo4j | One interface, shared tests | Neo4j tests need a server |
@@ -42,7 +42,9 @@ In pipeline order. Paths are under `src/`.
 | Chat, Api, web app (`Chat/`, `Api/`, `wwwroot/`) | Use it | HTTP | Implemented | | |
 | ProvenanceRecorder (`Provenance/`) | Meant to record provenance | – | Stub: prints to the console, nothing calls it | | Real provenance travels on each fact; this can go |
 | GroundingPayloadBuilder (`GroundingPayload/`) | Early payload format | result → payload | Partly implemented | | Superseded by the sidecar; `/api/parse` still returns it |
-| Ambiguity layer | Keep competing readings | – | Proposed | | Section 5 |
+| Interpretation (`Interpretation/`) | Keep competing readings apart until one is chosen | sentence → choices + facts per reading | Implemented | Beside the graph, not in it | Three kinds of choice; section 5 |
+| Focus (`SemanticCompiler/Focus`) | About seven things a conversation is attending to | mentions → what is in focus | Implemented (new) | Helps decide who is meant, never what is true | Lost on restart |
+| Identity (`Identity/`) | Which bearer of a name is meant; splitting and joining | name + clues + focus → person or open choice | Implemented (new) | Says when it assumes; corrections can be undone | Exact names only |
 
 Dependencies run one way: grammar knows nothing of meaning, compiling knows nothing of storage, and answering reads the graph through one interface. The one shortcut is that the answerer uses the lexicon directly, for opposites and scales.
 
@@ -57,13 +59,14 @@ Each was reproduced by running sentences through the system.
 | 3 | Critical | Selling, buying and giving changed nothing. The giver's and receiver's states were written in a form no question read | **Fixed** for sell, buy, give and their synonyms |
 | 4 | High | "Does Dustin know that P?" was answered from P itself; "Does Dustin believe P?" from anyone's belief | **Fixed** |
 | 5 | High | Not owning one particular truck was taken as owning no truck | **Fixed** |
-| 6 | High | Ambiguity is settled silently ("saw the man with the telescope") | Open: milestone 2 |
-| 7 | Medium | Moving does not change where someone is | Open: milestone 3 |
-| 8 | Medium | "My brother John" does not relate John to the speaker as brother | Open: milestone 4 |
-| 9 | Medium | Conditionals are stored but never applied | Open: milestone 5 |
-| 10 | Medium | A misparse looks the same as a good parse | Open: milestone 2 |
-| 11 | Low | Relation types are strings that are parsed again wherever they are read | Open: milestone 6 |
-| 12 | Low | Two leftover components: ProvenanceRecorder and the old payload | Open: milestone 6 |
+| 6 | High | Ambiguity is settled silently ("saw the man with the telescope") | **Fixed** for pronouns and prepositional phrases |
+| – | High | Everyone with one name was one person: "Dustin is a doctor" and another Dustin's address were joined | **Fixed** in milestone 3 |
+| 7 | Medium | Moving does not change where someone is | Open: milestone 4 |
+| 8 | Medium | "My brother John" does not relate John to the speaker as brother | Open: milestone 5 |
+| 9 | Medium | Conditionals are stored but never applied | Open: milestone 6 |
+| 10 | Medium | A misparse looks the same as a good parse | **Partly fixed**: words left out are reported. A wrong parse that uses every word is not noticed |
+| 11 | Low | Relation types are strings that are parsed again wherever they are read | Open: milestone 7 |
+| 12 | Low | Two leftover components: ProvenanceRecorder and the old payload | Open: milestone 7 |
 
 ## 4. Primes and molecules
 
@@ -99,17 +102,19 @@ Some words are deliberately left out. *Lose* also means losing a game, *take* al
 
 ## 5. Ambiguity
 
-*Proposed.* It belongs in a **separate interpretation layer, not in the graph**. The graph holds what was asserted, and a reading nobody has chosen is not an assertion. Mixing the two would force every query to filter candidates out.
+*Implemented* in milestone 2 for pronouns and prepositional phrases. It belongs in a **separate interpretation layer, not in the graph**. The graph holds what was asserted, and a reading nobody has chosen is not an assertion. Mixing the two would force every query to filter candidates out.
 
 The design:
 
 - A reading produces one or more `Interpretation`s: the tree, the choices that led to it (kind, words, chosen, alternatives, reason) and a status: only reading, preferred by a rule, chosen by a person, or unresolved.
 - Facts common to every reading are stored as usual. Facts that depend on an open choice are held, and questions that touch them answer "depends on the reading".
-- A person's choice is recorded as provenance, and choosing again withdraws the first choice's facts through the existing review tools.
+- A person's choice is recorded as provenance, and choosing again withdraws the first choice's facts.
 
 This is the idea behind [Minimal Recursion Semantics](https://www.cl.cam.ac.uk/~aac10/papers/mrs.pdf): leave open what the sentence leaves open. PrimeForge can use a much simpler form of it, a short list of named choices.
 
-What exists now: pronoun choices are recorded with the rule that made them. The alternatives are not.
+Milestone 3 added which bearer of a name is meant, and lets one answer settle every later mention that rests on it.
+
+Other kinds of ambiguity (word senses, the scope of "every" and "not", what "and" joins) are still settled by the parser without a trace.
 
 ## 6. Truth, belief and provenance
 
@@ -129,7 +134,7 @@ An assertion is not a fact: a plain edge means a source said so, and confidence 
 
 **Belief rules.** Knowing implies being so and believing. Believing P is taken to exclude believing not-P. These match the usual [logics of knowledge (S5) and belief (KD45)](https://plato.stanford.edu/archives/Win2023/entries/dynamic-epistemic/appendix-D-normal-ML.html) on those two points only. Real people do contradict themselves, so the second is an assumption, and evidence for it is labelled `believes-otherwise`. The parts of those logics that make everyone a perfect reasoner are left out on purpose: that P follows from what Anna knows does not mean Anna knows P.
 
-**Where provenance belongs: on the assertion.** That is the `EdgeSource` list on each edge, where it already was. A node has no single origin, and an edge may have several. Each source carries who, which sentence, which document, which rule, which clause, when it was read and, now, when it says the fact held. The one gap is that the version of the rule set is not recorded, so a fact cannot yet be traced to a rule that has since changed (milestone 6).
+**Where provenance belongs: on the assertion.** That is the `EdgeSource` list on each edge, where it already was. A node has no single origin, and an edge may have several. Each source carries who, which sentence, which document, which rule, which clause, when it was read and, now, when it says the fact held. The one gap is that the version of the rule set is not recorded, so a fact cannot yet be traced to a rule that has since changed (milestone 7).
 
 ## 7. Time
 

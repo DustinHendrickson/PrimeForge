@@ -19,7 +19,7 @@ public class LearningTests
             Graph = new TestGraph(scripts: scripts);
             Catalog = new SourceCatalog();
             Queue = new ReviewQueue(Graph.Clock);
-            Library = new LibraryService(Graph.Reading, Graph.Answerer, Graph.Scripts, Catalog, Queue, Graph.Clock);
+            Library = new LibraryService(Graph.Reading, Graph.Answerer, Graph.Scripts, Catalog, Queue, Graph.Clock, Graph.Identity);
             Review = new ReviewService(Graph.Repository, Graph.Service, Graph.Sidecar, Queue, Catalog, Graph.Config, Graph.Clock);
         }
 
@@ -31,6 +31,30 @@ public class LearningTests
 
         public Task<DocumentReport> Read(string sourceId, string title, string text, string strictness = "strict") =>
             Library.ReadAsync(new DocumentRequest { SourceId = sourceId, Title = title, Text = text, Strictness = strictness });
+    }
+
+    [Fact]
+    public async Task TwoArticlesNamingADustin_AreNotProofOfOnePerson()
+    {
+        var learning = new Learning();
+        await learning.Read("wikijunior", "Ohio", "Dustin is a doctor. Dustin lives in Ohio.", "lenient");
+        await learning.Read("simple-wikipedia", "Texas", "Dustin is a teacher. Dustin lives in Texas.", "lenient");
+        var all = await learning.Graph.Identity.ListAsync("Dustin");
+        Assert.Equal(new[] { "doctor, Ohio", "teacher, Texas" }, all.Select(e => e.Details).OrderBy(d => d, StringComparer.Ordinal));
+
+        // Two things said of him agree: that one
+        await learning.Read("simple-wikipedia", "Doctors", "Dustin is a doctor. Dustin lives in Ohio. Dustin likes music.", "lenient");
+        Assert.Equal(2, (await learning.Graph.Identity.ListAsync("Dustin")).Count);
+        Assert.Contains(await learning.Graph.Repository.GetEdgesForNodeAsync("dustin"), e => e.ToNodeId == "music");
+    }
+
+    [Fact]
+    public async Task APlace_IsOnePlaceInEveryArticle()
+    {
+        var learning = new Learning();
+        await learning.Read("wikijunior", "Penguins", "Penguins live in Antarctica. Antarctica is cold.", "lenient");
+        await learning.Read("simple-wikipedia", "Seals", "Seals live in Antarctica. Antarctica is a continent.", "lenient");
+        Assert.Single(await learning.Graph.Identity.ListAsync("Antarctica"));
     }
 
     private static ReadingGate.Verdict Gate(TestGraph g, string text, string strictness = "strict", string? topic = null)

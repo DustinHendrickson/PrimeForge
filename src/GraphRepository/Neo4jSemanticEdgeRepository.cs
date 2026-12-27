@@ -74,14 +74,21 @@ public class Neo4jSemanticEdgeRepository : ISemanticEdgeRepository
     public async Task<SemanticNode?> GetNodeAsync(string nodeId)
     {
         var records = await ReadAsync(SemanticEdgeCypher.NodeById, new Dictionary<string, object> { ["nodeId"] = nodeId });
-        if (records.Count == 0) return null;
-        return new SemanticNode
-        {
-            Id = records[0]["id"].As<string>(),
-            Name = records[0]["name"].As<string>() ?? string.Empty,
-            Scope = Enum.Parse<EdgeScope>(records[0]["scope"].As<string>() ?? nameof(EdgeScope.Typical))
-        };
+        return records.Count == 0 ? null : ToNode(records[0]);
     }
+
+    public async Task<IReadOnlyList<SemanticNode>> FindNamedAsync(string name)
+    {
+        var records = await ReadAsync(SemanticEdgeCypher.NodesByName, new Dictionary<string, object> { ["name"] = name });
+        return records.Select(ToNode).ToList();
+    }
+
+    private static SemanticNode ToNode(IRecord record) => new()
+    {
+        Id = record["id"].As<string>(),
+        Name = record["name"].As<string>() ?? string.Empty,
+        Scope = Enum.Parse<EdgeScope>(record["scope"].As<string>() ?? nameof(EdgeScope.Typical))
+    };
 
     public async Task<IReadOnlyList<SemanticEdge>> GetEdgesForNodeAsync(string nodeId)
     {

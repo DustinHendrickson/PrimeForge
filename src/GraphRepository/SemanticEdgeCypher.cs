@@ -192,6 +192,8 @@ RETURN count(r) AS changed";
 
     public static readonly string NodeById = "MATCH (c:Concept {id: $nodeId}) RETURN c.id AS id, c.name AS name, c.scope AS scope";
 
+    public static readonly string NodesByName = "MATCH (c:Concept {name: $name}) RETURN c.id AS id, c.name AS name, c.scope AS scope";
+
     public static readonly string TypicalsOf = @"
 MATCH (:Concept {id: $nodeId})-[r:IS {primeType: 'IS'}]->(t:Concept {scope: 'Typical'})
 RETURN DISTINCT t.id AS id

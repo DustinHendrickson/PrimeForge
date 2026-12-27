@@ -1,6 +1,6 @@
 # Evolution plan
 
-What was done, and what comes next, in order. The reasons are in [architecture-assessment.md](architecture-assessment.md). Milestone 1 is implemented; the rest are proposals.
+What was done, and what comes next, in order. The reasons are in [architecture-assessment.md](architecture-assessment.md). Milestones 1 to 3 are implemented; the rest are proposals.
 
 Rules for every milestone: the existing tests stay green on the memory and SQLite stores, [demonstration.md](demonstration.md) is regenerated and its diff reviewed, stored graphs still open, and nothing needs a language model.
 
@@ -38,18 +38,75 @@ Rules for every milestone: the existing tests stay green on the memory and SQLit
 
 **Known limits.** The lists of embedding words are finite. A verb outside them is treated as not asserting its content, which is the safe direction. Dates are UTC days. Relative clauses are still read as asserted. A negated aside ("No longer hungry, Rex slept") is left unread.
 
-## Milestone 2: ambiguity is kept, not hidden. Next
+## Milestone 2: ambiguity is kept, not hidden. Implemented
 
-- **Scope.** Two kinds of choice: what a prepositional phrase attaches to, and who a pronoun means. Also a signal when a sentence was only partly parsed.
-- **Architecture.** An interpretation layer between compiling and storing. The graph does not change.
-- **Interfaces.** `Interpretation`, `Choice` (kind, words, chosen, alternatives, reason, status); `ReadResult.Interpretations`; `POST /api/parse/resolve`.
-- **Data.** Open interpretations in their own table or file. `ProvenanceInfo.InterpretationId`, nullable.
-- **Unit tests.** Each choice lists all its alternatives; one-reading sentences list none; the order is the same on every run.
-- **Integration tests.** Read, ask ("depends on the reading"), resolve, ask again, change the resolution.
-- **Accepted when** the telescope and "she was tired" sentences each show both readings, no fact that depends on an open choice is stored as plain, and a person's choice shows in the provenance.
-- **Watch for.** More "unknown" answers in ordinary chat. Settle a choice silently only when the alternatives lead to the same facts.
+**Scope.** Two kinds of choice: what a prepositional phrase attaches to, and who a pronoun means. Also a signal when a sentence was only partly parsed.
 
-## Milestone 3: place and history
+**How it works.** A sentence with an open choice is compiled once for each way of taking it (`ReadingService`). What all of them say is stored. The rest is kept as an `Interpretation` beside the graph, whose structure did not change.
+
+**Interfaces.** `Choice`, `SentenceVariant` and `Interpretation` in `src/Interpretation/`; `SentenceReading.Choices`, `.Settled`, `.Interpretation` and `.Unread`; the verdict `depends` with `Answer.Readings`; `GET /api/parse/interpretations` and `POST /api/parse/resolve`; `unclear` on sidecar and library sentences.
+
+**Data.** `interpretations.jsonl` in the data folder, when the graph is persistent. `ProvenanceInfo.InterpretationId` and `ChosenBy`, both nullable, so stored graphs open as before.
+
+**What settles a choice without asking.** Every reading saying the same; a gender the text has established; an article's title; a text about a kind going on about that kind; a phrase that says where something was put; a verb whose molecule takes a tool; having and being, which use no tool. Being the subject only makes a reading the first guess.
+
+**Behaviour that changed on purpose**
+
+- "John met Bill. He was happy." no longer stores that John was happy. It asks.
+- "Dustin put the book on the table" says the book is on the table. It used to say Dustin was.
+- "A dog with brown hair" gives the dog hair. It used to be stored as a tool.
+- "The cup on the table is red" now also stores where the cup is.
+
+**Tests.** `InterpretationTests`, the three ambiguous sentences in `DemonstrationTests`, and the examples inside the new and changed scripts.
+
+**Acceptance, met:** the telescope and "she was tired" sentences each show both readings, no fact that depends on an open choice is stored as plain, and a person's choice shows in the provenance.
+
+**Known limits**
+
+- "They" after "John and Bill" means the last one named, not both.
+- "He" after two people in two different sentences means the most recent subject, unless the other is still at least as much in focus (milestone 3).
+- A sentence with more than 24 readings is held whole and must be said more simply.
+- Two open sentences are combined only when they wait for the same answer ("the same Dustin"). Otherwise a question is tried against each by itself.
+- Taking a choice back removes its facts. The loose association it left between the two kinds stays, with no source and no say in answers, as after a retraction in review.
+- Noun phrases with other prepositions ("the man from Ohio") still store nothing.
+
+## Milestone 3: who is meant. Implemented
+
+**Scope.** A name is a label that many can share. Each one who bears it has an entry of its own, and what the conversation is attending to helps tell which of them is meant.
+
+**Focus.** Each conversation and document has a working memory of seven things (`ReinforcementConfig.FocusCapacity`; Miller's seven, plus or minus two. Later research suggests about four). A mention brings a thing forward, each sentence lets the rest fade, and the faintest makes room for a new one. What drops out is still in memory. Focus says who is meant and never what is true: a question about Dustin searches everything known about him, in focus or not.
+
+**How a name is resolved** (`IdentityService.DecideAsync`)
+
+1. Nobody has the name: someone new. The first bearer keeps the plain id (`dustin`), so stored graphs open and read as before.
+2. "Another Dustin", "a different Dustin": someone new.
+3. One is known: that one. In a conversation that has not spoken of him yet this is an assumption, shown as one and recorded on the facts (`ProvenanceInfo.Assumed`). A description that differs from what is known ("my brother Dustin", when the one known is a doctor) is asked about instead.
+4. Several are known: whoever the description fits ("Dustin the teacher", "Dustin from Ohio"); otherwise whoever is clearly closest to the focus. Without a clear lead the choice stays open, as in milestone 2: "Which Dustin?"
+
+How well known somebody is never decides. Candidates are found from what is in focus, not by going through everyone with the name, so thousands of them stay cheap.
+
+**Carrying on.** A later "Dustin" or "he" that rests on an open choice is settled together with it, and reopened together with it (`Choice.Follows`).
+
+**Documents.** Two articles that both name a Dustin are no proof of one person. They stay apart unless two things said of him agree, or it is the same article read again. Places and other things keep one entry per name.
+
+**Corrections.** `POST /api/identity/split`, `join` and `separate`. They move what was said, with its sentence and time. A join is marked on every fact it moved, so it can be undone.
+
+**Interfaces.** `Focus`, `IdentityService`, `IReadingService.CompileAsync`, `IFactReader.FindNamedAsync`, `/api/identity`, `assumed` on sidecar sentences, `sharedNames` on the memory view.
+
+**Data.** `ProvenanceInfo.Assumed` and `JoinedFrom`, both nullable. SQLite gets an index on names when it opens.
+
+**Tests.** `IdentityTests`, `FocusTests`, two in `LearningTests`, and two cases in the demonstration.
+
+**Known limits**
+
+- Dustins already mixed into one entry of a saved graph are not separated by themselves. A person can split off a conversation or document from a given sentence on.
+- Only the exact name is matched: "Dustin" and "Dustin Smith" are two names.
+- A new occupation counts as a difference: after "John is a doctor", "my brother John" is asked about, though he could be both.
+- Focus is not saved: after a restart a conversation starts with nothing in focus.
+- `GET /api/query/about/{name}` shows the first bearer of a name only. `GET /api/identity?name=` lists all of them.
+- "Dustin, a doctor, lives in Ohio" is still only partly read. "Dustin the doctor" is understood.
+
+## Milestone 4: place and history
 
 - **Scope.** Moving changes where someone is. "Where was John before?" "When did he stop owning it?" "What did we believe on 3 March?"
 - **Architecture.** Relations that can hold only one value at a time (being somewhere) are declared, so that a new value replaces the old one.
@@ -59,7 +116,7 @@ Rules for every milestone: the existing tests stay green on the memory and SQLit
 - **Accepted when** the "John moved to Texas" scenario answers "Where is John?" with Texas, and an as-of question before the sale says he owned the truck.
 - **Watch for.** Containment: being in Texas does not contradict being in Austin.
 
-## Milestone 4: relations between people, and molecule contracts
+## Milestone 5: relations between people, and molecule contracts
 
 - **Scope.** Brother, mother, friend, owner as relations with two ends. Required, optional and typed parts for molecules.
 - **Interfaces.** `PrimeMolecule.Inputs` (name, type, required); a relational-noun list in the lexicon.
@@ -67,7 +124,7 @@ Rules for every milestone: the existing tests stay green on the memory and SQLit
 - **Tests.** "My brother John" answers "Who is my brother?" and does not say that I am his brother, since my gender is unknown; a molecule with a wrong input type is refused, with the reason.
 - **Accepted when** gap 4 in the demonstration is gone and all built-in molecules have contracts.
 
-## Milestone 5: conditionals and fuller explanations
+## Milestone 6: conditionals and fuller explanations
 
 - **Scope.** If P then Q, and P: conclude Q, with confidence and both sentences as evidence. "Why do you think ...?" as a question in chat.
 - **Architecture.** Conclusions are drawn when asked and never stored, like the other inferences.
@@ -75,13 +132,13 @@ Rules for every milestone: the existing tests stay green on the memory and SQLit
 - **Accepted when** "It rains" makes the wet-ground question a yes that shows both sentences, and "Why does John no longer own the truck?" names the sale.
 - **Watch for.** "If" that is not a condition ("if you ask me").
 
-## Milestone 6: firmer foundations
+## Milestone 7: firmer foundations
 
 - **Scope.** A typed `Relation` inside the code; scripts checked at startup; a rule-set version in provenance; `QuestionAnswerer` split into goals, solving and wording; `ProvenanceRecorder` and the old payload retired after a deprecation notice.
 - **Data.** Stored relation text stays the same.
 - **Accepted when** every stored type survives a round trip through the new type, and a misspelt condition stops the program at startup with the script's name.
 
-## Milestone 7: suggestions from a language model
+## Milestone 8: suggestions from a language model
 
 - **Scope.** The proposer described in the assessment, section 8. It depends on milestone 2.
 - **Tests.** With a fake model: made-up words, a wrong shape, a refusal and a timeout all leave memory exactly as it was.
@@ -89,4 +146,4 @@ Rules for every milestone: the existing tests stay green on the memory and SQLit
 
 ## Why this order
 
-Milestone 1 stops wrong facts from getting in. Milestone 2 stops guesses from getting in. Only then is it worth drawing more conclusions (3 to 5), because each one multiplies whatever is already wrong. Milestone 6 can be done in pieces at any time. A model comes last, when there is a layer that can hold its suggestions apart from the facts.
+Milestone 1 stops wrong facts from getting in. Milestone 2 stops guesses from getting in. Milestone 3 stops one person's facts from becoming another's. Only then is it worth drawing more conclusions (4 to 6), because each one multiplies whatever is already wrong. Milestone 7 can be done in pieces at any time. A model comes last, when there is a layer that can hold its suggestions apart from the facts.

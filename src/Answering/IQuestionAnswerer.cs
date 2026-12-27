@@ -63,6 +63,9 @@ public static class Verdicts
 
     public const string Unknown = "unknown";
 
+    /// <summary>A sentence, or the question itself, can be read more than one way, and the answer changes with it (see Readings).</summary>
+    public const string Depends = "depends";
+
     /// <summary>A wh-question with at least one answer.</summary>
     public const string Answered = "answered";
 }
@@ -98,6 +101,21 @@ public class Answer
 
     /// <summary>Reported, hypothetical or asked versions of the fact (THINK(IS), IF(HAS)...): relevant, but they decide nothing.</summary>
     public List<AnswerEvidence> Context { get; set; } = new();
+
+    /// <summary>When the verdict is "depends": the answer for each way of reading what was said.</summary>
+    public List<AnswerReading> Readings { get; set; } = new();
+}
+
+public class AnswerReading
+{
+    /// <summary>What has to be meant: “she” is Maria.</summary>
+    public string If { get; set; } = string.Empty;
+    public string Verdict { get; set; } = Verdicts.Unknown;
+    public string Text { get; set; } = string.Empty;
+
+    /// <summary>The unclear sentence in memory; empty when it is the question that is unclear.</summary>
+    public string InterpretationId { get; set; } = string.Empty;
+    public string Sentence { get; set; } = string.Empty;
 }
 
 public class AnswerItem
@@ -163,6 +181,9 @@ public class AnswerAssertion
 
     public string SentenceId { get; set; } = string.Empty;
     public string Script { get; set; } = string.Empty;
+
+    /// <summary>Who said which reading was meant, when the sentence could be read more than one way.</summary>
+    public string? ChosenBy { get; set; }
     public string? Document { get; set; }
 }
 

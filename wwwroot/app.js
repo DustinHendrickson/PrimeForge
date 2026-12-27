@@ -72,6 +72,7 @@ const VERDICTS = {
   partly: ['Partly', 'warn'],
   conflicting: ['Sources disagree', 'warn'],
   unknown: ["Don't know", ''],
+  depends: ['Depends', 'warn'],
   answered: ['Answer', 'accent'],
 };
 
@@ -152,36 +153,128 @@ function answerRow(answer) {
         text: [counted ? item.quantity : null, item.confidence ? item.confidence.toFixed(2) : null].filter(Boolean).join(' · '),
       }))))
     : null;
-  let meta = known ? `Confidence ${pct(answer.confidence)}` : 'Nothing in memory bears on this.';
+  const depends = (answer.readings || []).length > 0;
+  let meta = depends ? readingSources(answer.readings) : known ? `Confidence ${pct(answer.confidence)}` : 'Nothing in memory bears on this.';
   if (counted && answer.count == null) meta = `No number was stated, only “${answer.text}”. ${meta}`;
   return el('div', { class: 'row' },
     badge(verdict),
     el('div', null,
       el('div', { class: 'said', text: answer.question }),
       counted ? el('div', { class: 'count', text: answer.text }) : null,
-      items || (why && known && !counted ? el('div', { class: 'why' }, el('code', { text: why })) : null),
+      depends ? el('ul', { class: 'readings' }, answer.readings.map((r) => el('li', null,
+        el('strong', { text: r.text === r.verdict ? (VERDICTS[r.verdict] || [r.verdict])[0] : reasoning(r.text) }), ` if ${r.if}`))) : null,
+      items || (why && known && !counted && !depends ? el('div', { class: 'why' }, el('code', { text: why })) : null),
       el('div', { class: 'meta', text: meta }),
       evidenceList(answer.evidence, 'How it got there'),
       evidenceList(answer.context, 'Considered, but not deciding')));
 }
 
+function readingSources(readings) {
+  const sentences = [...new Set((readings || []).map((r) => r.sentence).filter(Boolean))];
+  return sentences.length ? `Not settled in: ${sentences.map((s) => `“${s}”`).join(', ')}` : 'The question can be read more than one way.';
+}
+
+/** "she": Anna or Maria? Each option is a button; what depends on the choice is stored once one is picked, and can be changed. */
+function choicesBlock(unclear) {
+  if (!unclear) return null;
+  if (unclear.tooMany) return el('div', { class: 'meta', text: 'It can be read in too many ways, so nothing was stored. Try shorter sentences.' });
+  const block = el('div', { class: 'readings-ask' });
+  const goesAlong = (choice) => choice.follows && (choice.status === 'open' || choice.followed);
+  const draw = (choices, error) => {
+    const mark = block.closest('.row')?.querySelector('.badge[data-unclear]');
+    if (mark) mark.textContent = choices.every((c) => c.status === 'person') ? 'Learned' : 'Unclear';
+    block.replaceChildren(...choices.map((choice) => {
+      const picked = choice.status === 'person';
+      // The same "Dustin" or "he" as an earlier sentence asked about: one answer there settles this too
+      if (goesAlong(choice)) {
+        const chosen = choice.options.find((o) => o.id === choice.chosen);
+        return el('div', { class: 'meta', text: picked ? `“${choice.words}” is ${chosen ? chosen.text : choice.words}, as you said above.` : `“${choice.words}” goes with your answer above.` });
+      }
+      return el('div', { class: 'reading-ask', role: 'group', 'aria-label': `What does “${choice.words}” mean?` },
+        el('span', { class: 'reading-ask-text', text: choice.kind === 'pronoun' ? `Who or what is “${choice.words}”?` : choice.kind === 'name' ? `Which ${choice.words}?` : 'Which do you mean?' }),
+        choice.options.map((option) => el('button', {
+          class: `chip${picked && choice.chosen === option.id ? ' picked' : ''}`, type: 'button', text: option.text,
+          'aria-pressed': String(picked && choice.chosen === option.id),
+          onclick: async () => {
+            try {
+              const settled = await api('/api/parse/resolve', {
+                method: 'POST',
+                body: JSON.stringify({ interpretationId: unclear.interpretationId, choiceId: choice.id, optionId: option.id }),
+              });
+              draw(settled.choices);
+              refreshMemory();
+              document.dispatchEvent(new CustomEvent('primeforge:settled', { detail: await api('/api/parse/interpretations?all=true') }));
+            } catch (e) {
+              draw(choices, e.message);
+            }
+          },
+        })));
+    }),
+    error || !choices.every(goesAlong) ? el('div', { class: 'meta', text: error || (choices.every((c) => c.status === 'person')
+      ? 'Stored the way you meant it. Pick another to change it.'
+      : 'What depends on this is not stored until you pick.') }) : '');
+  };
+  draw(unclear.choices);
+  if (unclear.choices.some((c) => c.follows)) {
+    document.addEventListener('primeforge:settled', (event) => {
+      const now = event.detail.find((i) => i.id === unclear.interpretationId);
+      if (now) draw(now.choices);
+    });
+  }
+  return block;
+}
+
+/** "Dustin" was taken to be the only Dustin known: say so, and let the user say otherwise (and take that back). */
+function assumedBlock(assumed) {
+  if (!(assumed || []).length) return null;
+  return el('div', { class: 'readings-ask' }, assumed.map((a) => {
+    const row = el('div', { class: 'reading-ask' });
+    const act = (label, path, body, next) => el('button', {
+      class: 'chip', type: 'button', text: label,
+      onclick: async () => {
+        try {
+          next(await api(`/api/identity/${path}`, { method: 'POST', body: JSON.stringify(body) }));
+          refreshMemory();
+        } catch (e) {
+          row.append(el('span', { class: 'meta', text: e.message }));
+        }
+      },
+    });
+    const taken = () => row.replaceChildren(
+      el('span', { class: 'reading-ask-text', text: `Assumed to be ${a.as}, the only ${a.name} known.` }),
+      act('Someone else', 'split', { entityId: a.entityId, sentenceId: a.sentenceId }, apart));
+    const apart = (other) => row.replaceChildren(
+      el('span', { class: 'reading-ask-text', text: `Kept as another ${a.name}, from this sentence on.` }),
+      act('Same one after all', 'join', { keepId: a.entityId, otherId: other.id }, taken));
+    taken();
+    return row;
+  }));
+}
+
 function checkRow(sentence, side) {
   const check = sentence.check;
-  const verdict = CHECKS[side][check.verdict] || [check.verdict, ''];
+  const certain = !sentence.unclear || (check.claims || []).some((c) => c.verdict === 'new');
+  const verdict = certain ? CHECKS[side][check.verdict] || [check.verdict, ''] : ['Unclear', ''];
   const why = reasoning(check.text);
   let explanation;
-  if (check.verdict === 'new') explanation = why ? ['Stored as ', el('code', { text: why })] : null;
+  if (!certain) explanation = null;
+  else if (check.verdict === 'new') explanation = why ? ['Stored as ', el('code', { text: why })] : null;
   else if (check.verdict === 'contradicted') explanation = ['Memory says otherwise: ', el('code', { text: why })];
   else if (why) explanation = ['Memory: ', el('code', { text: why })];
-  let action = ACTIONS[side][sentence.action] || null;
+  let action = certain ? ACTIONS[side][sentence.action] || null : null;
   if (side === 'user' && check.verdict === 'contradicted' && sentence.action === 'remembered')
     action = 'Remembered anyway: you may be correcting it. Ask again to see which side wins.';
+  const mark = badge(verdict);
+  if (!certain) mark.dataset.unclear = 'true';
   return el('div', { class: 'row' },
-    badge(verdict),
+    mark,
     el('div', null,
       el('div', { class: 'said', text: sentence.text }),
       explanation ? el('div', { class: 'why' }, explanation) : null,
       el('div', { class: 'meta', text: [action, check.verdict !== 'new' && check.confidence ? `Confidence ${pct(check.confidence)}` : null].filter(Boolean).join(' ') }),
+      choicesBlock(sentence.unclear),
+      assumedBlock(sentence.assumed),
+      (sentence.unread || []).length ? el('div', { class: 'meta', text: `Only partly read. No place found for: ${sentence.unread.join(', ')}` }) : null,
       evidenceList(check.evidence, 'Evidence'),
       evidenceList(check.context, 'Considered, but not deciding')));
 }
@@ -471,6 +564,25 @@ function factItem(fact) {
   return el('li', { class: classes.filter(Boolean).join(' ') }, head, el('div', { class: 'sources' }, sourceChips(fact.sources), whenTags(fact.sources)), more);
 }
 
+/** Names that several go by: who they are, and "the same one" when two entries turn out to be one. */
+function sharedNames(names) {
+  const change = async (path, keepId, otherId) => {
+    try {
+      await api(`/api/identity/${path}`, { method: 'POST', body: JSON.stringify({ keepId, otherId }) });
+      refreshMemory();
+    } catch (e) {
+      $('#shared-names').append(el('p', { class: 'meta', role: 'alert', text: e.message }));
+    }
+  };
+  const label = (e) => (e.details ? `${e.name} (${e.details})` : e.name);
+  $('#shared-names').replaceChildren(...(names || []).map((shared) => el('details', { class: 'shared-name' },
+    el('summary', { text: shared.entities.length > 1 ? `${shared.entities.length} are called ${shared.name}` : `${shared.name}: joined entries` }),
+    el('ul', { class: 'plain-list' }, shared.entities.map((entity, i) => el('li', null,
+      el('span', { text: `${label(entity)} · ${entity.facts} fact${entity.facts === 1 ? '' : 's'}` }),
+      i > 0 ? el('button', { type: 'button', class: 'link small', text: `Same as ${label(shared.entities[0])}`, onclick: () => change('join', shared.entities[0].id, entity.id) }) : null,
+      entity.joinedFrom.map((id) => el('button', { type: 'button', class: 'link small', text: 'Undo joining', onclick: () => change('separate', entity.id, id) }))))))));
+}
+
 function renderMemory() {
   const view = state.memory;
   if (!view) return;
@@ -498,6 +610,7 @@ async function refreshMemory() {
     state.known = known;
     state.memory = view;
     renderMemory();
+    sharedNames(view.sharedNames);
     document.dispatchEvent(new CustomEvent('primeforge:memory'));
   } catch (error) {
     factsList.replaceChildren(el('li', { class: 'empty', text: `Could not read memory: ${error.message}` }));

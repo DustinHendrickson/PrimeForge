@@ -84,6 +84,18 @@ public sealed class SqliteSemanticEdgeRepository : ILocalGraph, IDisposable
         }
     }
 
+    public Task<IReadOnlyList<SemanticNode>> FindNamedAsync(string name)
+    {
+        lock (_lock)
+        {
+            using var command = Command("SELECT json FROM nodes WHERE json_extract(json, '$.Name') = $name", null, ("$name", name));
+            using var reader = command.ExecuteReader();
+            var nodes = new List<SemanticNode>();
+            while (reader.Read()) nodes.Add(Read<SemanticNode>(reader.GetString(0)));
+            return Task.FromResult<IReadOnlyList<SemanticNode>>(nodes);
+        }
+    }
+
     public Task<IReadOnlyList<SemanticEdge>> GetEdgesForNodeAsync(string nodeId)
     {
         lock (_lock)
@@ -266,6 +278,7 @@ public sealed class SqliteSemanticEdgeRepository : ILocalGraph, IDisposable
                 confidence REAL NOT NULL,
                 sources INTEGER NOT NULL,
                 json TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS nodes_name ON nodes (json_extract(json, '$.Name'));
             CREATE INDEX IF NOT EXISTS edges_from ON edges (from_id);
             CREATE INDEX IF NOT EXISTS edges_to ON edges (to_id);
             CREATE INDEX IF NOT EXISTS edges_recent ON edges (last_accessed DESC, id);

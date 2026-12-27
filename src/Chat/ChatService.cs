@@ -60,6 +60,15 @@ public class MemoryView
 
     /// <summary>A local graph (in memory or a file) can be wiped; a Neo4j graph cannot (from here).</summary>
     public bool CanReset { get; set; }
+
+    /// <summary>Names in use that more than one goes by, with what tells them apart.</summary>
+    public List<SharedName> SharedNames { get; set; } = new();
+}
+
+public class SharedName
+{
+    public string Name { get; set; } = string.Empty;
+    public List<NamedEntity> Entities { get; set; } = new();
 }
 
 public class MemoryFact
@@ -157,8 +166,11 @@ public class ChatService
     private readonly object _lock = new();
     private LlmSettings _settings = new();
 
-    public ChatService(ISidecarService sidecar, ISemanticEdgeRepository repository, ReinforcementConfig config, IEnumerable<ILlmClient> clients)
+    private readonly IdentityService? _identities;
+
+    public ChatService(ISidecarService sidecar, ISemanticEdgeRepository repository, ReinforcementConfig config, IEnumerable<ILlmClient> clients, IdentityService? identities = null)
     {
+        _identities = identities;
         _sidecar = sidecar;
         _repository = repository;
         _config = config;
@@ -224,6 +236,7 @@ public class ChatService
         var terms = (query ?? string.Empty).ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
         var view = new MemoryView { CanReset = _repository is ILocalGraph };
         var names = new Dictionary<string, string>(StringComparer.Ordinal);
+        var shared = new HashSet<string>(StringComparer.Ordinal);
         foreach (var fact in await _repository.GetRecentFactsAsync(10000))
         {
             var edge = fact.Edge;
@@ -239,10 +252,18 @@ public class ChatService
                 view.Hidden++;
                 continue;
             }
+            foreach (var node in new[] { await _repository.GetNodeAsync(edge.FromNodeId), await _repository.GetNodeAsync(edge.ToNodeId) })
+                if (node is { Scope: EdgeScope.Instance } && Identities.IsName(node.Name)) shared.Add(node.Name);
             view.Facts.Add(ToMemoryFact(edge, from, to, fact.RetrievalProbability, _config.DefaultSourceReliability));
         }
+        if (_identities != null)
+            foreach (var name in shared.OrderBy(n => n, StringComparer.Ordinal).Take(MostSharedNames))
+                if (await _identities.ListAsync(name) is { } entities && (entities.Count > 1 || entities.Any(e => e.JoinedFrom.Count > 0)))
+                    view.SharedNames.Add(new SharedName { Name = name, Entities = entities.Take(MostSharedNames).ToList() });
         return view;
     }
+
+    private const int MostSharedNames = 20;
 
     /// <summary>One fact as the memory panel shows it.</summary>
     public static MemoryFact ToMemoryFact(SemanticEdge edge, string from, string to, double strength, double defaultReliability = 0.6) => new()
@@ -348,7 +369,9 @@ public class ChatService
     private async Task<string> NameAsync(string nodeId, Dictionary<string, string> names)
     {
         if (names.TryGetValue(nodeId, out var known)) return known;
-        var name = (await _repository.GetNodeAsync(nodeId))?.Name is { Length: > 0 } stored ? stored : nodeId;
+        var node = await _repository.GetNodeAsync(nodeId);
+        var name = node?.Name is { Length: > 0 } stored ? stored : nodeId;
+        if (node is { Scope: EdgeScope.Instance }) name = await Identities.LabelAsync(_repository, nodeId, name);
         name = name.StartsWith("story:", StringComparison.Ordinal) && name.Length > 6 ? name[6..] : name;
         names[nodeId] = name;
         return name;

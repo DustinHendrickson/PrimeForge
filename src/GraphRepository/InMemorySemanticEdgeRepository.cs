@@ -11,6 +11,7 @@ public class InMemorySemanticEdgeRepository : ILocalGraph
 {
     private readonly IReinforcementEngine _engine;
     private readonly Dictionary<string, SemanticNode> _nodes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<SemanticNode>> _named = new(StringComparer.Ordinal);
     private readonly SortedDictionary<string, SemanticEdge> _edges = new(StringComparer.Ordinal);
     private readonly object _lock = new();
 
@@ -25,8 +26,13 @@ public class InMemorySemanticEdgeRepository : ILocalGraph
     {
         lock (_lock)
         {
-            _nodes.TryAdd(request.From.Id, Copy(request.From));
-            _nodes.TryAdd(request.To.Id, Copy(request.To));
+            foreach (var node in new[] { request.From, request.To })
+            {
+                if (_nodes.ContainsKey(node.Id)) continue;
+                var copy = _nodes[node.Id] = Copy(node);
+                if (!_named.TryGetValue(copy.Name, out var sharers)) _named[copy.Name] = sharers = new List<SemanticNode>();
+                sharers.Add(copy);
+            }
 
             var id = SemanticEdge.BuildId(request.From.Id, request.Type, request.To.Id);
             if (!_edges.TryGetValue(id, out var edge))
@@ -63,6 +69,14 @@ public class InMemorySemanticEdgeRepository : ILocalGraph
         {
             _nodes.TryGetValue(nodeId, out var node);
             return Task.FromResult(node == null ? null : Copy(node));
+        }
+    }
+
+    public Task<IReadOnlyList<SemanticNode>> FindNamedAsync(string name)
+    {
+        lock (_lock)
+        {
+            return Task.FromResult<IReadOnlyList<SemanticNode>>(_named.TryGetValue(name, out var sharers) ? sharers.Select(Copy).ToList() : new List<SemanticNode>());
         }
     }
 
@@ -196,6 +210,7 @@ public class InMemorySemanticEdgeRepository : ILocalGraph
         lock (_lock)
         {
             _nodes.Clear();
+            _named.Clear();
             _edges.Clear();
         }
     }

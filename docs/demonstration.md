@@ -1,6 +1,6 @@
 # Demonstration
 
-What PrimeForge does with 26 sentences, step by step. This file is produced by running them, and a test fails when it is out of date
+What PrimeForge does with 29 sentences, step by step. This file is produced by running them, and a test fails when it is out of date
 (`tests/PrimeForge.Tests/Demonstration/DemonstrationTests.cs`). Only the interpretation notes and the known gaps are written by hand.
 
 How to read it:
@@ -30,15 +30,18 @@ How to read it:
 | 15 | Nested belief | Anna thinks that Dustin believes that John is poor. |  |
 | 16 | Report | Dustin told Maria that John is tired. |  |
 | 17 | Attempt | Dustin tried to buy a car. |  |
-| 18 | Ambiguous attachment | Dustin saw the man with the telescope. | yes |
-| 19 | Ambiguous pronoun | Anna told Maria that she was tired. | yes |
-| 20 | Temporal: past state | Anna was happy. |  |
-| 21 | Temporal: change | John sold his truck. |  |
-| 22 | Temporal: no longer | John no longer owns the truck. |  |
-| 23 | Temporal: future | John will sell his truck. |  |
-| 24 | Conditional | If it rains, the ground is wet. | yes |
-| 25 | Generic and exception | Penguins cannot fly. |  |
-| 26 | Contradiction | John does not own the truck. |  |
+| 18 | Ambiguous attachment | Dustin saw the man with the telescope. |  |
+| 19 | Ambiguous pronoun | Anna told Maria that she was tired. |  |
+| 20 | Ambiguous pronoun, stated | He was happy. |  |
+| 21 | Shared name | Another Dustin is a teacher. |  |
+| 22 | Shared name, unsettled | My brother Dustin lives in Texas. |  |
+| 23 | Temporal: past state | Anna was happy. |  |
+| 24 | Temporal: change | John sold his truck. |  |
+| 25 | Temporal: no longer | John no longer owns the truck. |  |
+| 26 | Temporal: future | John will sell his truck. |  |
+| 27 | Conditional | If it rains, the ground is wet. | yes |
+| 28 | Generic and exception | Penguins cannot fly. |  |
+| 29 | Contradiction | John does not own the truck. |  |
 
 ## 1. Simple declarative
 
@@ -179,7 +182,7 @@ clause: own (present)
 **Interpretation chosen:** "My brother" describes John. The speaker (alice) is "I".
 - "My" was taken as I (rule: `deixis:speaker`)
 
-**Known gap:** "Brother" is read as a kind John belongs to, plus a possession between the speaker and John. That he is *the speaker's* brother, and so the speaker his sibling, is not represented (evolution plan, milestone 4).
+**Known gap:** "Brother" is read as a kind John belongs to, plus a possession between the speaker and John. That he is *the speaker's* brother, and so the speaker his sibling, is not represented (evolution plan, milestone 5).
 
 **Scripts run:** `apposition`, `hair_color_descriptor`, `has_possession`, `possessive_s`, `referent`
 
@@ -318,7 +321,7 @@ clause: move (past)
 
 **Interpretation chosen:** "To" with a verb of motion is where the motion went.
 
-**Known gap:** Moving somewhere does not yet change where someone is: that needs a rule that a new place replaces the old one (milestone 3).
+**Known gap:** Moving somewhere does not yet change where someone is: that needs a rule that a new place replaces the old one (milestone 4).
 
 **Scripts run:** `move_motion`
 
@@ -793,9 +796,12 @@ clause: see (past)
   with: telescope [the]
 ```
 
-**Interpretation chosen:** "With the telescope" is attached to the seeing: the telescope is the instrument.
+**Interpretation chosen:** None yet. The telescope is what he saw with, or what the man has. The seeing is stored; the rest waits for someone to say.
 
-**Known gap:** The other reading (the man has the telescope) is dropped without a trace. It should be kept as a candidate and marked unresolved (milestone 2).
+**Readings kept open** (nothing here is stored until someone chooses)
+
+- If it means “saw with the telescope”: `INSTRUMENT: {story:see, telescope}`
+- If it means “the man with the telescope”: `HAS: {man, telescope}`
 
 **Scripts run:** `referent`, `see_object`
 
@@ -810,18 +816,18 @@ clause: see (past)
 | `IS: {man, man}` | as stated | `referent#0` | `story:t.s1` |
 | `IS: {telescope, telescope}` | as stated | `referent#0` | `story:t.s1` |
 | `SEE: {Dustin, man}` | as stated | `see_object#1` | `story:t.s1` |
-| event `see`: ACTOR dustin, OBJECT man#t.1, INSTRUMENT telescope#t.2 | past | `story_instance` | `story:t.s1` |
+| event `see`: ACTOR dustin, OBJECT man#t.1 | past | `story_instance` | `story:t.s1` |
 
 Every one of them is stored with its source (`alice`), the sentence, its id (`t.s1`) and the time it was said (2026-01-01 00:00 UTC).
 
-**Graph changes:** 9 edges added, 0 existing edges given another assertion, 0 removed.
+**Graph changes:** 8 edges added, 0 existing edges given another assertion, 0 removed.
 
 **Questions it can now answer**
 
 | Question | Answer | Why |
 |----------|--------|-----|
 | Did Dustin see the man? | **yes** (0.70) | Yes: SEE: {Dustin, man} |
-| Does the man have the telescope? | **unknown**<br>Refuses to infer | Unknown. |
+| Does the man have the telescope? | **depends**<br>Refuses to infer | Depends: unknown if it means “saw with the telescope”; yes if it means “the man with the telescope” (in "Dustin saw the man with the telescope.") |
 
 ## 19. Ambiguous pronoun
 
@@ -838,12 +844,14 @@ clause: tell (past)
     complement: tired
 ```
 
-**Interpretation chosen:** "She" could be Anna or Maria. One is picked by a fixed order of preference, and the choice is recorded with its rule.
-- "she" was taken as Anna (rule: `pronoun:she→anna`)
+**Interpretation chosen:** None yet. "She" could be Anna or Maria. That Anna told Maria something is stored; what she said waits. Even then it stays a report, not a fact.
 
-**Known gap:** Only the chosen reading is stored; the alternative is not (milestone 2). Because it is a report, neither reading becomes a fact.
+**Readings kept open** (nothing here is stored until someone chooses)
 
-**Scripts run:** `adjective_complement`, `say_content`
+- If “she” is Anna: `SAY(DESCRIPTOR): {Anna, tired}`, `ACTOR: {story:be, Anna}`
+- If “she” is Maria: `SAY(DESCRIPTOR): {Maria, tired}`, `ACTOR: {story:be, Maria}`
+
+**Scripts run:** `say_content`
 
 **Primes:** `BE`, `SAY`
 
@@ -853,23 +861,152 @@ clause: tell (past)
 
 | Fact | Holds | Read by | Clause |
 |------|-------|---------|--------|
-| `SAY(DESCRIPTOR): {Anna, tired}` | past | `adjective_complement#0` | `story:t.s1.1` |
 | `SAY: {Anna, story:be}` | as stated | `say_content#2` | `story:t.s1` |
 | event `tell`: ACTOR anna, RECIPIENT maria, CONTENT story:t.s1.1 | past | `story_instance` | `story:t.s1` |
-| event `SAY be`: ACTOR anna, ATTRIBUTE tired | past | `story_instance` | `story:t.s1.1` |
+| event `SAY be`: ATTRIBUTE tired | past | `story_instance` | `story:t.s1.1` |
 
 Every one of them is stored with its source (`alice`), the sentence, its id (`t.s1`) and the time it was said (2026-01-01 00:00 UTC).
 
-**Graph changes:** 11 edges added, 0 existing edges given another assertion, 0 removed.
+**Graph changes:** 9 edges added, 0 existing edges given another assertion, 0 removed.
 
 **Questions it can now answer**
 
 | Question | Answer | Why |
 |----------|--------|-----|
-| Is Anna tired? | **unknown**<br>Refuses to infer | Unknown; only reported: SAY(DESCRIPTOR): {Anna, tired} |
-| Is Maria tired? | **unknown**<br>Refuses to infer | Unknown. |
+| Is Anna tired? | **unknown**<br>Refuses to infer | Unknown: only reported: SAY(DESCRIPTOR): {Anna, tired} if “she” is Anna; unknown if “she” is Maria (in "Anna told Maria that she was tired.") |
+| Was Maria tired? | **unknown**<br>Refuses to infer | Unknown: unknown if “she” is Anna; only reported: SAY(DESCRIPTOR): {Maria, tired} if “she” is Maria (in "Anna told Maria that she was tired.") |
 
-## 20. Temporal: past state
+## 20. Ambiguous pronoun, stated
+
+**Said before:** John met Bill.
+
+**Input:** He was happy.
+
+**RG Tree** (who does what, after grammar)
+
+```text
+clause: be (past)
+  subject: He
+  complement: happy
+```
+
+**Interpretation chosen:** None yet. "He" could be John or Bill.
+
+**Readings kept open** (nothing here is stored until someone chooses)
+
+- If “he” is John: `DESCRIPTOR: {John, happy}`, `ACTOR: {story:be, John}`
+- If “he” is Bill: `DESCRIPTOR: {Bill, happy}`, `ACTOR: {story:be, Bill}`
+
+**Scripts run:** none
+
+**Primes:** `BE`
+
+**Molecules:** none
+
+**Representation and provenance**
+
+| Fact | Holds | Read by | Clause |
+|------|-------|---------|--------|
+| event `be`: ATTRIBUTE happy | past | `story_instance` | `story:t.s2` |
+
+Every one of them is stored with its source (`alice`), the sentence, its id (`t.s2`) and the time it was said (2026-01-01 00:00 UTC).
+
+**Graph changes:** 3 edges added, 0 existing edges given another assertion, 0 removed.
+
+**Questions it can now answer**
+
+| Question | Answer | Why |
+|----------|--------|-----|
+| Was John happy? | **depends**<br>Refuses to infer | Depends: yes if “he” is John; unknown if “he” is Bill (in "He was happy.") |
+| Did John meet Bill? | **yes** (0.70) | Yes: MEET: {John, Bill} |
+
+## 21. Shared name
+
+**Said before:** Dustin is a doctor. Dustin lives in Ohio.
+
+**Input:** Another Dustin is a teacher.
+
+**RG Tree** (who does what, after grammar)
+
+```text
+clause: be (present)
+  subject: Dustin [another]
+  complement: teacher [a]
+```
+
+**Interpretation chosen:** "Another" says it is someone else, so he gets an entry of his own.
+
+**Scripts run:** `is_noun_complement`, `other_another`
+
+**Primes:** `BE`, `BE_SOMEONE_SOMETHING`, `OTHER`
+
+**Molecules:** none
+
+**Representation and provenance**
+
+| Fact | Holds | Read by | Clause |
+|------|-------|---------|--------|
+| `IS: {Dustin, teacher}` | as stated | `is_noun_complement#0` | `story:t.s3` |
+| `OTHER: {Dustin, Dustin}` | as stated | `other_another#0` | `story:t.s3` |
+| event `be`: ACTOR dustin#t.1, ATTRIBUTE teacher | present | `story_instance` | `story:t.s3` |
+
+Every one of them is stored with its source (`alice`), the sentence, its id (`t.s3`) and the time it was said (2026-01-01 02:00 UTC).
+
+**Graph changes:** 7 edges added, 0 existing edges given another assertion, 0 removed.
+
+**Questions it can now answer**
+
+| Question | Answer | Why |
+|----------|--------|-----|
+| Is Dustin the doctor a teacher? | **unknown**<br>Refuses to infer | Unknown: IS: {Dustin (doctor, Ohio), doctor} |
+| Where does Dustin the doctor live? | **Ohio** (0.49) | IS: {Dustin (doctor, Ohio), doctor}; Dustin (doctor, Ohio) live Ohio; BE_SOMEWHERE: {Dustin (doctor, Ohio), Ohio}; INSIDE: {Dustin (doctor, Ohio), Ohio} |
+| Does the teacher live in Ohio? | **unknown**<br>Refuses to infer | Unknown. |
+
+## 22. Shared name, unsettled
+
+**Said before:** Dustin is a doctor.
+
+**Input:** My brother Dustin lives in Texas.
+
+**RG Tree** (who does what, after grammar)
+
+```text
+clause: live (present)
+  subject: Dustin [of My; described as brother]
+  in: Texas
+```
+
+**Interpretation chosen:** None yet. The only Dustin known is a doctor, and nothing says he is the speaker's brother. It could be him or another Dustin.
+- "My" was taken as I (rule: `deixis:speaker`)
+
+**Readings kept open** (nothing here is stored until someone chooses)
+
+- If “Dustin” is Dustin (doctor): `IS: {Dustin, brother}`, `HAS: {I, Dustin}`, `LIVE: {Dustin, story:live}`, `BE_SOMEWHERE: {Dustin, Texas}`, `INSIDE: {Dustin, Texas}`, `ACTOR: {story:live, Dustin}`
+- If “Dustin” is another Dustin: `IS: {Dustin, brother}`, `HAS: {I, Dustin}`, `LIVE: {Dustin, story:live}`, `BE_SOMEWHERE: {Dustin, Texas}`, `INSIDE: {Dustin, Texas}`, `ACTOR: {story:live, Dustin}`
+
+**Scripts run:** none
+
+**Primes:** `LIVE`
+
+**Molecules:** none
+
+**Representation and provenance**
+
+| Fact | Holds | Read by | Clause |
+|------|-------|---------|--------|
+| event `live`: LOCATION texas | present | `story_instance` | `story:t.s2` |
+
+Every one of them is stored with its source (`alice`), the sentence, its id (`t.s2`) and the time it was said (2026-01-01 00:00 UTC).
+
+**Graph changes:** 5 edges added, 0 existing edges given another assertion, 0 removed.
+
+**Questions it can now answer**
+
+| Question | Answer | Why |
+|----------|--------|-----|
+| Does Dustin the doctor live in Texas? | **depends**<br>Refuses to infer | Depends: yes if “Dustin” is Dustin (doctor); unknown if “Dustin” is another Dustin (in "My brother Dustin lives in Texas.") |
+
+## 23. Temporal: past state
 
 **Input:** Anna was happy.
 
@@ -907,7 +1044,7 @@ Every one of them is stored with its source (`alice`), the sentence, its id (`t.
 | Was Anna happy? | **yes** (0.70) | Yes: DESCRIPTOR: {Anna, happy} (in the past) |
 | Is Anna happy? | **unknown**<br>Refuses to infer | Unknown; at another time: DESCRIPTOR: {Anna, happy} (in the past) |
 
-## 21. Temporal: change
+## 24. Temporal: change
 
 **Said before:** My brother John owns a red truck. John moved to Texas.
 
@@ -953,7 +1090,7 @@ Every one of them is stored with its source (`alice`), the sentence, its id (`t.
 | What color is the truck? | **red** (0.63) | KIND: {red, color}; DESCRIPTOR: {truck, red} |
 | Who owns the truck? | **unknown**<br>Refuses to infer | Unknown. |
 
-## 22. Temporal: no longer
+## 25. Temporal: no longer
 
 **Input:** John no longer owns the truck.
 
@@ -993,7 +1130,7 @@ Every one of them is stored with its source (`alice`), the sentence, its id (`t.
 | Does John own the truck? | **no** (0.70) | No: NOT(HAS): {John, truck} (since: "John no longer owns the truck.") |
 | Did John own the truck? | **yes** (0.70) | Yes: HAS: {John, truck} (until: "John no longer owns the truck.") |
 
-## 23. Temporal: future
+## 26. Temporal: future
 
 **Input:** John will sell his truck.
 
@@ -1034,7 +1171,7 @@ Every one of them is stored with its source (`alice`), the sentence, its id (`t.
 |----------|--------|-----|
 | Does John own the truck? | **yes** (0.70) | Yes: HAS: {John, truck} |
 
-## 24. Conditional
+## 27. Conditional
 
 **Input:** If it rains, the ground is wet.
 
@@ -1051,7 +1188,7 @@ clause: be (present)
 **Interpretation chosen:** Both halves are wrapped in IF: neither is asserted.
 - "it" was taken as weather (rule: `expletive-it`)
 
-**Known gap:** Told later that it rains, the system does not conclude that the ground is wet: it does not apply conditionals (milestone 5).
+**Known gap:** Told later that it rains, the system does not conclude that the ground is wet: it does not apply conditionals (milestone 6).
 
 **Scripts run:** `adjective_complement`, `do_action`, `if_condition`, `referent`
 
@@ -1080,7 +1217,7 @@ Every one of them is stored with its source (`alice`), the sentence, its id (`t.
 | Is the ground wet? | **unknown**<br>Refuses to infer | Unknown; only reported: IF(DESCRIPTOR): {ground, wet} |
 | Does it rain? | **unknown**<br>Refuses to infer | Unknown; only reported: EVENT: {story:rain, rain} |
 
-## 25. Generic and exception
+## 28. Generic and exception
 
 **Said before:** Birds can fly. Penguins are birds. Pingu is a penguin.
 
@@ -1119,7 +1256,7 @@ Every one of them is stored with its source (`alice`), the sentence, its id (`t.
 | Can Pingu fly? | **no** (0.49) | No: IS: {Pingu, penguin}; penguin cannot fly |
 | Can birds fly? | **yes** (0.70) | Yes: bird can fly |
 
-## 26. Contradiction
+## 29. Contradiction
 
 **Said before:** John owns the truck.
 

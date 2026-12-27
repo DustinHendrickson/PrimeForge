@@ -28,6 +28,15 @@
     <Compile Include="src\Review\ReviewService.cs" />
     <Compile Include="src\Provenance\FactTime.cs" />
     <Compile Include="src\Answering\FactTimeline.cs" />
+    <Compile Include="src\Answering\ReadingOverlay.cs" />
+    <Compile Include="src\SemanticCompiler\Focus.cs" />
+    <Compile Include="src\Identity\Identities.cs" />
+    <Compile Include="src\Identity\IdentityService.cs" />
+    <Compile Include="src\Api\IdentityController.cs" />
+    <Compile Include="src\Interpretation\Interpretation.cs" />
+    <Compile Include="src\Interpretation\Attachments.cs" />
+    <Compile Include="src\Interpretation\InterpretationStore.cs" />
+    <Compile Include="src\Interpretation\InterpretationService.cs" />
     <Compile Include="src\Chat\ChatService.cs" />
     <Compile Include="src\Chat\ClaudeLlmClient.cs" />
     <Compile Include="src\Chat\Llm.cs" />

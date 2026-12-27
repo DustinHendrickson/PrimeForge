@@ -11,8 +11,11 @@ public class ChatController : ControllerBase
     private readonly LibraryService _library;
     private readonly ReviewQueue _queue;
 
-    public ChatController(ChatService chat, LibraryService library, ReviewQueue queue)
+    private readonly InterpretationStore _interpretations;
+
+    public ChatController(ChatService chat, LibraryService library, ReviewQueue queue, InterpretationStore interpretations)
     {
+        _interpretations = interpretations;
         _chat = chat;
         _library = library;
         _queue = queue;
@@ -61,6 +64,7 @@ public class ChatController : ControllerBase
         if (!_chat.Reset()) return Conflict("Only a local graph (SQLite or in memory) can be reset from here.");
         _library.Reset();
         _queue.Clear();
+        _interpretations.Clear();
         return NoContent();
     }
 }

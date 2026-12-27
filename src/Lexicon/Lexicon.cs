@@ -412,7 +412,7 @@ public static class Lexicon
             "neck", "shoulder", "arm", "elbow", "hand", "finger", "thumb", "nail", "chest", "back", "stomach", "belly",
             "leg", "knee", "foot", "toe", "heart", "brain", "skin", "bone", "blood", "tail", "paw", "wing", "fur",
             "claw", "beak", "horn", "feather"),
-        ["person"] = Set("person", "people", "man", "woman", "boy", "girl", "child", "baby", "friend", "mother",
+        ["person"] = Set("person", "people", "man", "woman", "boy", "girl", "child", "baby", "friend", "mother", "mom", "mum", "dad", "grandma", "grandpa",
             "father", "parent", "brother", "sister", "son", "daughter", "teacher", "doctor", "student", "king",
             "queen", "human", "someone", "family", "neighbor", "wife", "husband", "kid", "adult"),
         ["place"] = Set("place", "house", "home", "room", "kitchen", "bedroom", "city", "town", "village", "country",
@@ -433,6 +433,9 @@ public static class Lexicon
             "lion", "tiger", "bear", "rabbit", "snake", "duck", "chicken", "goat", "deer", "fox", "monkey", "elephant")
     };
 
+    /// <summary>Verbs whose place phrase says where the object ends up: "put the book on the table".</summary>
+    public static readonly HashSet<string> PlacementVerbs = Set("put", "place", "lay", "set", "hide", "keep", "store", "hang", "drop", "leave", "stick", "pour", "park", "load");
+
     /// <summary>Common nouns whose endings look adjectival.</summary>
     private static readonly HashSet<string> KnownNouns = Set(
         "animal", "festival", "hospital", "capital", "signal", "metal", "crystal", "terminal", "criminal", "individual",
@@ -446,10 +449,10 @@ public static class Lexicon
     {
         ["man"] = "masculine", ["boy"] = "masculine", ["father"] = "masculine", ["brother"] = "masculine",
         ["son"] = "masculine", ["husband"] = "masculine", ["king"] = "masculine", ["uncle"] = "masculine",
-        ["nephew"] = "masculine", ["grandfather"] = "masculine",
+        ["nephew"] = "masculine", ["grandfather"] = "masculine", ["dad"] = "masculine", ["grandpa"] = "masculine",
         ["woman"] = "feminine", ["girl"] = "feminine", ["mother"] = "feminine", ["sister"] = "feminine",
         ["daughter"] = "feminine", ["wife"] = "feminine", ["queen"] = "feminine", ["aunt"] = "feminine",
-        ["niece"] = "feminine", ["grandmother"] = "feminine"
+        ["niece"] = "feminine", ["grandmother"] = "feminine", ["mom"] = "feminine", ["mum"] = "feminine", ["grandma"] = "feminine"
     };
 
     /// <summary>Wh-words → the prime concept they ask about.</summary>
