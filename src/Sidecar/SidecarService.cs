@@ -156,7 +156,7 @@ public class SidecarService : ISidecarService
         if (facts.Count > 0)
         {
             text.AppendLine("Relevant facts (confidence; sources):");
-            foreach (var f in facts) text.AppendLine($"- {f.Line} ({f.Confidence.ToString("0.00", CultureInfo.InvariantCulture)}; {string.Join(", ", f.Sources)})");
+            foreach (var f in facts) text.AppendLine($"- {f.Line}{(f.When != null ? $" [{f.When}]" : string.Empty)} ({f.Confidence.ToString("0.00", CultureInfo.InvariantCulture)}; {string.Join(", ", f.Sources)})");
         }
         return Block(text);
     }

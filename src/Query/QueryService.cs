@@ -8,14 +8,17 @@ public class QueryService : IQueryService
     private readonly ISemanticGraphService _semanticGraph;
     private readonly IReadingService _reading;
     private readonly IReinforcementEngine _engine;
+    private readonly ReinforcementConfig _config;
 
     public QueryService(
         ISemanticEdgeRepository edgeRepo,
         ISpreadingActivationEngine activation,
         ISemanticGraphService semanticGraph,
         IReadingService reading,
-        IReinforcementEngine engine)
+        IReinforcementEngine engine,
+        ReinforcementConfig? config = null)
     {
+        _config = config ?? new ReinforcementConfig();
         _edgeRepo = edgeRepo;
         _activation = activation;
         _semanticGraph = semanticGraph;
@@ -132,6 +135,7 @@ public class QueryService : IQueryService
                     EdgeId = fact.Edge.Id,
                     Confidence = fact.Edge.Confidence,
                     Strength = fact.RetrievalProbability,
+                    When = FactTimeline.Describe(fact.Edge, await _edgeRepo.GetEdgesForNodeAsync(fact.Edge.FromNodeId), Weak),
                     Sources = fact.Edge.Sources.Select(s => s.SourceId).Distinct().ToList()
                 });
             }
@@ -151,6 +155,13 @@ public class QueryService : IQueryService
         return name.StartsWith("story:", StringComparison.Ordinal) && name.Length > 6 ? name[6..] : name;
     }
 
-    private async Task<List<SemanticEdge>> OutgoingAsync(string nodeId, string type) =>
-        (await _edgeRepo.GetEdgesForNodeAsync(nodeId)).Where(e => e.FromNodeId == nodeId && e.Type == type).ToList();
+    /// <summary>What is so now: a car that was sold is not listed as had.</summary>
+    private async Task<List<SemanticEdge>> OutgoingAsync(string nodeId, string type)
+    {
+        var edges = await _edgeRepo.GetEdgesForNodeAsync(nodeId);
+        return edges.Where(e => e.FromNodeId == nodeId && e.Type == type && FactTimeline.Bears(e, edges, TimeLens.Present, Weak)).ToList();
+    }
+
+    private bool Weak(SemanticEdge edge) => edge.Confidence < _config.DecidingReliability
+        || edge.Metadata.GetValueOrDefault(ReviewService.ReviewKey) == ReviewService.Overruled;
 }

@@ -61,6 +61,8 @@ public class SyntaxParser : ISyntaxParser
         var terminator = tagged.Count > 0 && tagged[^1].Text is "." or "!" or "?" ? tagged[^1].Text : ".";
         var tokens = tagged.Where(t => t.Text is not ("\"" or "(" or ")" or "." or "!" or "?" or ";" or ":")).ToList();
 
+        tokens = WithoutNegatedAsides(tokens);
+
         var mood = terminator == "?" ? "interrogative"
             : tokens.Count > 0 && tokens[0].Tag is "VB" or "VBP" && tokens[0].Lemma != "be" && tokens[0].Features.GetValueOrDefault("rule") == "verb" ? "imperative"
             : "declarative";
@@ -77,6 +79,28 @@ public class SyntaxParser : ISyntaxParser
         root.Features["text"] = Tokenizer.Detokenize(words);
         if (whWord != null) root.Features["wh"] = whWord;
         return root;
+    }
+
+    /// <summary>
+    /// "No longer hungry, Rex slept", "Rex, not Max, barked", "Dustin has a dog, not a cat": the negation belongs to the
+    /// aside between the commas, not to the clause. The tree has no place for an aside yet, so it is left unread.
+    /// </summary>
+    private static List<TaggedToken> WithoutNegatedAsides(List<TaggedToken> tokens)
+    {
+        static bool IsVerbal(TaggedToken t) => t.IsVerb || t.Tag == "MD";
+        var kept = new List<TaggedToken>();
+        for (var start = 0; start < tokens.Count;)
+        {
+            var end = tokens.FindIndex(start, t => t.Text == ",");
+            if (end < 0) end = tokens.Count;
+            var part = tokens.GetRange(start, end - start);
+            var aside = part.Count > 1 && part[0].Tag == "NEG" && !part.Any(IsVerbal);
+            if (aside && kept.Count > 0) kept.RemoveAt(kept.Count - 1); // the comma that opened it
+            else if (!aside) kept.AddRange(part);
+            if (end < tokens.Count && !(aside && kept.Count == 0) && !(aside && !kept.Any(IsVerbal))) kept.Add(tokens[end]);
+            start = end + 1;
+        }
+        return kept.Any(IsVerbal) ? kept : tokens;
     }
 
     // ------------------------------------------------------------------ questions

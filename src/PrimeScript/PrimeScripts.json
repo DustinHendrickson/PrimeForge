@@ -253,6 +253,129 @@
         { "sentence": "I think that Sundance is big.", "expect": [ "THINK(DESCRIPTOR): {Sundance, big}", "THINK: {I, story:be}" ] }
       ]
     },
+    // Embedded clauses. A clause inside another is only as true as the word that embeds it: "knows that P" asserts P,
+    // "hopes that P" does not. Words that assert their clause are listed; everything else leaves it unasserted.
+    {
+      "scriptId": "want_content", "primeType": "WANT", "category": "Mental predicates", "phase": 0,
+      "description": "X hopes / wishes that P: P is wanted, not asserted.",
+      "conditions": [ { "test": "verb_prime", "lemmas": [ "WANT" ] }, { "test": "clause", "value": "ccomp" } ],
+      "actions": [
+        { "setStoryPrime": "WANT" },
+        { "operator": "WANT", "operatorScope": "content" },
+        { "createRelation": "WANT", "from": "subject", "to": "clause:ccomp", "provenance": true }
+      ],
+      "examples": [ { "sentence": "Dustin hopes that John is rich.", "expect": [ "WANT(DESCRIPTOR): {John, rich}", "WANT: {Dustin, story:be}" ], "reject": [ "DESCRIPTOR: {John, rich}" ] } ]
+    },
+    {
+      "scriptId": "feel_content", "primeType": "FEEL", "category": "Mental predicates", "phase": 0,
+      "description": "X feels / fears / worries that P: P is in X's mind, not asserted.",
+      "conditions": [ { "test": "verb_prime", "lemmas": [ "FEEL" ] }, { "test": "clause", "value": "ccomp" } ],
+      "actions": [
+        { "operator": "THINK", "operatorScope": "content" },
+        { "createRelation": "THINK", "from": "subject", "to": "clause:ccomp", "provenance": true }
+      ],
+      "examples": [ { "sentence": "Dustin fears that John is poor.", "expect": [ "THINK(DESCRIPTOR): {John, poor}" ], "reject": [ "DESCRIPTOR: {John, poor}" ] } ]
+    },
+    {
+      "scriptId": "hear_content", "primeType": "HEAR", "category": "Mental predicates", "phase": 0,
+      "description": "X heard that P: someone said P; hearsay is a report, not a fact.",
+      "conditions": [ { "test": "verb_prime", "lemmas": [ "HEAR" ] }, { "test": "clause", "value": "ccomp" } ],
+      "actions": [
+        { "operator": "SAY", "operatorScope": "content" },
+        { "createRelation": "HEAR", "from": "subject", "to": "clause:ccomp", "provenance": true }
+      ],
+      "examples": [ { "sentence": "Dustin heard that John is rich.", "expect": [ "SAY(DESCRIPTOR): {John, rich}", "HEAR: {Dustin, story:be}" ], "reject": [ "DESCRIPTOR: {John, rich}" ] } ]
+    },
+    {
+      "scriptId": "not_true_content", "primeType": "NOT", "category": "Logical concepts", "phase": 0,
+      "description": "It is not true that P: P is denied. With a denial inside P, the two cancel.",
+      "overrides": [ "true_content" ],
+      "conditions": [ { "test": "adjective", "role": "complement", "lemmas": [ "true" ] }, { "test": "negated" }, { "test": "clause", "value": "ccomp" } ],
+      "actions": [ { "operator": "NOT", "operatorScope": "content" } ],
+      "examples": [
+        { "sentence": "It is not true that John owns a car.", "expect": [ "NOT(HAS): {John, car}" ], "reject": [ "HAS: {John, car}" ] },
+        { "sentence": "It is not true that John does not own a car.", "expect": [ "HAS: {John, car}" ], "reject": [ "NOT(HAS): {John, car}" ] }
+      ]
+    },
+    {
+      "scriptId": "false_content", "primeType": "NOT", "category": "Logical concepts", "phase": 0,
+      "description": "It is false / impossible that P: P is denied.",
+      "conditions": [ { "test": "adjective", "role": "complement", "lemmas": [ "false", "impossible" ] }, { "test": "negated", "negate": true }, { "test": "clause", "value": "ccomp" } ],
+      "actions": [ { "operator": "NOT", "operatorScope": "content" } ],
+      "examples": [ { "sentence": "It is false that John owns a car.", "expect": [ "NOT(HAS): {John, car}" ], "reject": [ "HAS: {John, car}" ] } ]
+    },
+    {
+      "scriptId": "possible_content", "primeType": "MAYBE", "category": "Logical concepts", "phase": 0,
+      "description": "It is possible / likely that P: P may be so.",
+      "conditions": [ { "test": "adjective", "role": "complement", "lemmas": [ "possible", "likely", "probable" ] }, { "test": "clause", "value": "ccomp" } ],
+      "actions": [ { "operator": "MAYBE", "operatorScope": "content" } ],
+      "examples": [ { "sentence": "It is possible that John owns a car.", "expect": [ "MAYBE(HAS): {John, car}" ], "reject": [ "HAS: {John, car}" ] } ]
+    },
+    {
+      "scriptId": "adjective_content", "primeType": "THINK", "category": "Mental predicates", "phase": 0,
+      "description": "X is sure / afraid that P: P is in X's mind. Only true, clear, glad and the like assert P.",
+      "conditions": [
+        { "test": "has_role", "role": "adjective" }, { "test": "clause", "value": "ccomp" }, { "test": "verb_lemma", "lemmas": [ "be" ] },
+        { "test": "adjective", "role": "complement", "negate": true,
+          "lemmas": [ "true", "false", "impossible", "possible", "likely", "probable", "clear", "obvious", "glad", "happy", "sad", "sorry", "proud", "angry", "good", "bad" ] }
+      ],
+      "actions": [ { "operator": "THINK", "operatorScope": "content" } ],
+      "examples": [
+        { "sentence": "Dustin is sure that John is rich.", "expect": [ "THINK(DESCRIPTOR): {John, rich}" ], "reject": [ "DESCRIPTOR: {John, rich}" ] },
+        { "sentence": "Dustin is afraid that John is poor.", "reject": [ "DESCRIPTOR: {John, poor}" ] }
+      ]
+    },
+    {
+      "scriptId": "other_content", "primeType": "THINK", "category": "Mental predicates", "phase": 0,
+      "description": "Any other verb with a that-clause: nothing says the clause is true, so it is not asserted.",
+      "conditions": [ { "test": "clause", "value": "ccomp" }, { "test": "verb_prime", "negate": true, "lemmas": [ "BE", "THINK", "KNOW", "SAY", "WANT", "FEEL", "SEE", "HEAR" ] },
+        { "test": "verb_lemma", "negate": true, "lemmas": [ "prove", "show", "mean" ] } ],
+      "actions": [ { "operator": "THINK", "operatorScope": "content" } ],
+      "examples": [ { "sentence": "Dustin plans that John is rich.", "expect": [ "THINK(DESCRIPTOR): {John, rich}" ], "reject": [ "DESCRIPTOR: {John, rich}" ] } ]
+    },
+    {
+      "scriptId": "seem_infinitive", "primeType": "MAYBE", "category": "Logical concepts", "phase": 0,
+      "description": "X seems / appears to P: P may be so.",
+      "conditions": [ { "test": "verb_lemma", "lemmas": [ "seem", "appear" ] }, { "test": "clause", "value": "xcomp" } ],
+      "actions": [ { "operator": "MAYBE", "operatorScope": "content" } ],
+      "examples": [ { "sentence": "John seems to be rich.", "expect": [ "MAYBE(DESCRIPTOR): {John, rich}" ], "reject": [ "DESCRIPTOR: {John, rich}" ] } ]
+    },
+    {
+      "scriptId": "able_infinitive", "primeType": "CAN", "category": "Logical concepts", "phase": 0,
+      "description": "X is able to P: X can P.",
+      "conditions": [ { "test": "adjective", "role": "complement", "lemmas": [ "able" ] }, { "test": "negated", "negate": true }, { "test": "clause", "value": "xcomp" } ],
+      "actions": [ { "operator": "CAN", "operatorScope": "content" } ],
+      "examples": [ { "sentence": "Rex is able to swim.", "expect": [ "CAN(MOVE): {Rex, story:swim}" ], "reject": [ "MOVE: {Rex, story:swim}" ] } ]
+    },
+    {
+      "scriptId": "not_done_infinitive", "primeType": "NOT", "category": "Logical concepts", "phase": 0,
+      "description": "X refused / failed / forgot to P: P was not done.",
+      "overrides": [ "other_infinitive" ],
+      "conditions": [ { "test": "verb_lemma", "lemmas": [ "refuse", "decline", "fail", "forget", "neglect" ] }, { "test": "negated", "negate": true }, { "test": "clause", "value": "xcomp" } ],
+      "actions": [ { "operator": "NOT", "operatorScope": "content" } ],
+      "examples": [
+        { "sentence": "Dustin refused to sell the car.", "expect": [ "NOT(SELL): {Dustin, car}" ], "reject": [ "SELL: {Dustin, car}" ] },
+        { "sentence": "Dustin forgot to feed the dog.", "expect": [ "NOT(FEED): {Dustin, dog}" ], "reject": [ "FEED: {Dustin, dog}" ] }
+      ]
+    },
+    {
+      "scriptId": "not_managed_infinitive", "primeType": "NOT", "category": "Logical concepts", "phase": 0,
+      "description": "X did not manage / start / remember to P: P was not done.",
+      "conditions": [ { "test": "verb_lemma", "lemmas": [ "manage", "start", "begin", "remember", "happen", "get" ] }, { "test": "negated" }, { "test": "clause", "value": "xcomp" } ],
+      "actions": [ { "operator": "NOT", "operatorScope": "content" } ],
+      "examples": [ { "sentence": "Dustin did not manage to sell the car.", "expect": [ "NOT(SELL): {Dustin, car}" ], "reject": [ "SELL: {Dustin, car}" ] } ]
+    },
+    {
+      "scriptId": "other_infinitive", "primeType": "WANT", "category": "Mental predicates", "phase": 0,
+      "description": "X tried / planned / went to P: P is what X was after, not something that happened. Only verbs like manage, start and continue assert it.",
+      "conditions": [ { "test": "clause", "value": "xcomp" }, { "test": "verb_prime", "negate": true, "lemmas": [ "WANT", "HAVE" ] },
+        { "test": "verb_lemma", "negate": true, "lemmas": [ "manage", "start", "begin", "continue", "remember", "happen", "get", "use", "help", "fail", "forget", "neglect", "seem", "appear" ] },
+        { "test": "adjective", "role": "complement", "lemmas": [ "able" ], "negate": true } ],
+      "actions": [ { "operator": "WANT", "operatorScope": "content" } ],
+      "examples": [
+        { "sentence": "Dustin tried to buy a car.", "expect": [ "WANT(BUY): {Dustin, car}" ], "reject": [ "BUY: {Dustin, car}" ] }
+      ]
+    },
     {
       "scriptId": "think_about", "primeType": "THINK", "category": "Mental predicates",
       "description": "X thinks about Y.",
@@ -403,6 +526,13 @@
         },
         { "sentence": "I am tired, said the boy.", "expect": [ "SAY: {boy, story:be}", "SAY(DESCRIPTOR): {boy, tired}" ], "reject": [ "SAY(DESCRIPTOR): {I, tired}" ] }
       ]
+    },
+    {
+      "scriptId": "deny_content", "primeType": "NOT", "category": "Logical concepts", "phase": 0,
+      "description": "X denies that P: X says that not P.",
+      "conditions": [ { "test": "verb_lemma", "lemmas": [ "deny" ] }, { "test": "clause", "value": "ccomp" } ],
+      "actions": [ { "operator": "NOT", "operatorScope": "content" } ],
+      "examples": [ { "sentence": "Dustin denies that John is rich.", "expect": [ "SAY(NOT(DESCRIPTOR)): {John, rich}" ], "reject": [ "NOT(DESCRIPTOR): {John, rich}", "DESCRIPTOR: {John, rich}" ] } ]
     },
     {
       "scriptId": "say_object", "primeType": "SAY", "category": "Speech",
@@ -1141,15 +1271,61 @@
       ],
       "examples": [ { "sentence": "Dustin cut the bread with a knife.", "expect": [ "TOUCH: {knife, bread}", "AFTER(DESCRIPTOR): {bread, in parts}" ] } ]
     },
+    // Changes of possession. "until": the state held up to the event; "since": it holds from the event on. These are written
+    // as ordinary HAS / NOT(HAS) facts with a time, so every question about having reads them.
     {
-      "name": "GIVE", "description": "X had Y before; the recipient has Y after",
-      "verbs": [ "give", "hand", "send", "lend", "offer" ],
+      "name": "GIVE", "description": "X had Y until then; since then X does not have it, and the recipient does",
+      "verbs": [ "give", "donate" ],
+      "components": [
+        { "relation": "HAS", "from": "subject", "to": "object", "time": "until" },
+        { "relation": "NOT(HAS)", "from": "subject", "to": "object", "time": "since" },
+        { "relation": "HAS", "from": "indirect_object", "to": "object", "time": "since" },
+        { "relation": "HAS", "from": "pobj:to", "to": "object", "time": "since" }
+      ],
+      "examples": [
+        { "sentence": "Dustin gave Felix a ball.", "expect": [ "NOT(HAS): {Dustin, ball}", "HAS: {Felix, ball}" ] },
+        { "sentence": "Dustin did not give Felix a ball.", "expect": [ "NOT(GIVE): {Dustin, ball}" ], "reject": [ "HAS: {Felix, ball}", "NOT(HAS): {Felix, ball}", "NOT(HAS): {Dustin, ball}" ] },
+        { "sentence": "Dustin gave Felix a hug.", "expect": [ "GIVE: {Dustin, hug}" ], "reject": [ "HAS: {Felix, hug}" ] }
+      ]
+    },
+    {
+      "name": "SELL", "description": "X had Y until then; since then X does not have it, and the buyer does",
+      "verbs": [ "sell" ],
+      "components": [
+        { "relation": "HAS", "from": "subject", "to": "object", "time": "until" },
+        { "relation": "NOT(HAS)", "from": "subject", "to": "object", "time": "since" },
+        { "relation": "HAS", "from": "indirect_object", "to": "object", "time": "since" },
+        { "relation": "HAS", "from": "pobj:to", "to": "object", "time": "since" }
+      ],
+      "examples": [
+        { "sentence": "John sold his truck.", "expect": [ "HAS: {John, truck}", "NOT(HAS): {John, truck}" ] },
+        { "sentence": "John sold the truck to Maria.", "expect": [ "HAS: {Maria, truck}" ] },
+        { "sentence": "John wants to sell the truck.", "expect": [ "WANT(SELL): {John, truck}" ], "reject": [ "NOT(HAS): {John, truck}" ] },
+        { "sentence": "John sells cars.", "expect": [ "SELL: {John, car}" ], "reject": [ "NOT(HAS): {John, car}" ] }
+      ]
+    },
+    {
+      "name": "BUY", "description": "X has Y since then; the seller had it until then",
+      "verbs": [ "buy", "purchase", "acquire", "inherit" ],
+      "components": [
+        { "relation": "HAS", "from": "subject", "to": "object", "time": "since" },
+        { "relation": "HAS", "from": "pobj:from", "to": "object", "time": "until" },
+        { "relation": "NOT(HAS)", "from": "pobj:from", "to": "object", "time": "since" }
+      ],
+      "examples": [
+        { "sentence": "Maria bought a car from John.", "expect": [ "HAS: {Maria, car}", "NOT(HAS): {John, car}" ] },
+        { "sentence": "Maria tried to buy a car.", "expect": [ "WANT(BUY): {Maria, car}" ], "reject": [ "HAS: {Maria, car}" ] }
+      ]
+    },
+    {
+      "name": "SEND", "description": "X had Y before; the recipient has Y after. Whose it is may not change, so this is no change of HAS",
+      "verbs": [ "hand", "send", "lend", "offer" ],
       "components": [
         { "relation": "BEFORE(HAS)", "from": "subject", "to": "object" },
         { "relation": "AFTER(HAS)", "from": "indirect_object", "to": "object" },
         { "relation": "AFTER(HAS)", "from": "pobj:to", "to": "object" }
       ],
-      "examples": [ { "sentence": "Dustin gave Felix a ball.", "expect": [ "BEFORE(HAS): {Dustin, ball}", "AFTER(HAS): {Felix, ball}" ] } ]
+      "examples": [ { "sentence": "Dustin lent Felix a ball.", "expect": [ "BEFORE(HAS): {Dustin, ball}", "AFTER(HAS): {Felix, ball}" ] } ]
     },
     {
       "name": "TAKE", "description": "X has Y after",

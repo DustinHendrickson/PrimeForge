@@ -131,6 +131,12 @@ public class MoleculeComponent
     public string Relation { get; set; } = string.Empty;
     public string From { get; set; } = string.Empty;
     public string To { get; set; } = string.Empty;
+
+    /// <summary>
+    /// For a component that is a state (HAS, NOT(HAS), BE_SOMEWHERE): "until" = it held up to the event, "since" = it holds
+    /// from the event on. Written only when the event is plainly said to have happened. Null: part of the event itself.
+    /// </summary>
+    public string? Time { get; set; }
 }
 
 public class PrimeScriptLibrary

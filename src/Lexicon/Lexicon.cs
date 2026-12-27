@@ -168,6 +168,8 @@ public static class Lexicon
     /// <summary>Multi-word prepositions, longest first; joined with '_' into a single token by the tokenizer.</summary>
     public static readonly string[][] MultiWordPrepositions =
     {
+        // Not a preposition, but one word in all but spelling: a negation that also says it was so before
+        new[] { "no", "longer" },
         new[] { "in", "front", "of" }, new[] { "on", "top", "of" }, new[] { "on", "the", "side", "of" },
         new[] { "next", "to" }, new[] { "close", "to" }, new[] { "far", "from" }, new[] { "far", "away", "from" },
         new[] { "because", "of" }, new[] { "out", "of" }, new[] { "inside", "of" }, new[] { "instead", "of" },
@@ -205,7 +207,7 @@ public static class Lexicon
         ["shall"] = null, ["should"] = null, ["will"] = null, ["would"] = null, ["'ll"] = null, ["'d"] = null
     };
 
-    public static readonly HashSet<string> NegationWords = Set("not", "n't", "never");
+    public static readonly HashSet<string> NegationWords = Set("not", "n't", "never", "no_longer");
 
     // ---------------- Adverbs ----------------
     public static readonly HashSet<string> Intensifiers = Set("very", "really", "extremely", "so", "too", "quite", "more", "most", "less");
@@ -229,7 +231,7 @@ public static class Lexicon
     public static readonly HashSet<string> ModalAdverbs = Set("maybe", "perhaps", "probably", "possibly");
 
     public static readonly HashSet<string> OtherAdverbs = Set(
-        "also", "too", "still", "just", "only", "even", "well", "fast", "hard", "together", "almost", "quickly",
+        "also", "anymore", "too", "still", "just", "only", "even", "well", "fast", "hard", "together", "almost", "quickly",
         "slowly", "very", "really", "extremely", "quite", "so", "more", "most", "less", "much", "badly", "right");
 
     // ---------------- Adjectives ----------------
@@ -246,7 +248,7 @@ public static class Lexicon
         "sweet", "sour", "bitter", "free", "busy", "ready", "sure", "right", "wrong", "possible", "impossible",
         "funny", "serious", "brave", "calm", "gentle", "wild", "safe", "dangerous", "lonely", "proud", "curious",
         "lazy", "sleepy", "crazy", "noisy", "shy", "silly", "tiny", "giant", "enormous", "evil", "nervous", "excited",
-        "bored", "worried", "surprised");
+        "bored", "worried", "surprised", "able", "unable", "likely", "unlikely", "wealthy", "healthy", "obvious", "sorry");
 
     private static readonly string[] AdjectiveSuffixes = { "ful", "ous", "ive", "able", "ible", "less", "ish", "ic", "ical", "al", "ary" };
 
@@ -308,7 +310,7 @@ public static class Lexicon
         ["think"] = ("thought", "thought"), ["know"] = ("knew", "known"), ["feel"] = ("felt", "felt"),
         ["make"] = ("made", "made"), ["take"] = ("took", "taken"), ["give"] = ("gave", "given"), ["eat"] = ("ate", "eaten"),
         ["drink"] = ("drank", "drunk"), ["run"] = ("ran", "run"), ["swim"] = ("swam", "swum"), ["get"] = ("got", "gotten"),
-        ["find"] = ("found", "found"), ["tell"] = ("told", "told"), ["speak"] = ("spoke", "spoken"),
+        ["find"] = ("found", "found"), ["lend"] = ("lent", "lent"), ["tell"] = ("told", "told"), ["speak"] = ("spoke", "spoken"),
         ["write"] = ("wrote", "written"), ["read"] = ("read", "read"), ["sit"] = ("sat", "sat"), ["stand"] = ("stood", "stood"),
         ["lie"] = ("lay", "lain"), ["lay"] = ("laid", "laid"), ["fall"] = ("fell", "fallen"), ["hold"] = ("held", "held"), ["bring"] = ("brought", "brought"),
         ["buy"] = ("bought", "bought"), ["catch"] = ("caught", "caught"), ["teach"] = ("taught", "taught"),
@@ -347,7 +349,9 @@ public static class Lexicon
         "melt", "boil", "bake", "fry", "dress", "brush", "comb", "bathe", "shower", "dream", "pray", "thank",
         "greet", "invite", "order", "obey", "allow", "refuse", "accept", "receive", "deliver", "offer", "lend",
         "borrow", "steal", "rob", "own", "hire", "fire", "marry", "divorce", "raise", "lower", "count", "measure",
-        "weigh", "compare", "prove", "test", "check", "search", "discover", "invent", "design", "produce", "trust");
+        "weigh", "compare", "prove", "test", "check", "search", "discover", "invent", "design", "produce", "trust",
+        "manage", "fail", "decline", "neglect", "attempt", "continue", "promise", "pretend", "assume", "suspect", "expect",
+        "claim", "insist", "announce", "admit", "deny", "suggest", "argue", "purchase", "donate", "inherit", "acquire");
 
     /// <summary>Verb lemma → the semantic prime it expresses. Unlisted verbs default to DO.</summary>
     public static readonly Dictionary<string, string> VerbPrimes = new(StringComparer.OrdinalIgnoreCase)
@@ -355,6 +359,7 @@ public static class Lexicon
         ["be"] = "BE", ["have"] = "HAVE", ["own"] = "HAVE", ["possess"] = "HAVE", ["belong"] = "HAVE",
         ["think"] = "THINK", ["believe"] = "THINK", ["suppose"] = "THINK", ["guess"] = "THINK", ["imagine"] = "THINK",
         ["consider"] = "THINK", ["wonder"] = "THINK", ["doubt"] = "THINK", ["dream"] = "THINK",
+        ["assume"] = "THINK", ["suspect"] = "THINK", ["expect"] = "THINK", ["pretend"] = "THINK",
         ["know"] = "KNOW", ["understand"] = "KNOW", ["realize"] = "KNOW", ["remember"] = "KNOW", ["learn"] = "KNOW",
         ["recognize"] = "KNOW", ["discover"] = "KNOW", ["forget"] = "KNOW",
         ["want"] = "WANT", ["wish"] = "WANT", ["desire"] = "WANT", ["need"] = "WANT", ["hope"] = "WANT",
@@ -364,6 +369,8 @@ public static class Lexicon
         ["stare"] = "SEE", ["glance"] = "SEE",
         ["hear"] = "HEAR", ["listen"] = "HEAR",
         ["say"] = "SAY", ["tell"] = "SAY", ["speak"] = "SAY", ["talk"] = "SAY", ["ask"] = "SAY", ["answer"] = "SAY",
+        ["claim"] = "SAY", ["insist"] = "SAY", ["announce"] = "SAY", ["admit"] = "SAY", ["deny"] = "SAY", ["promise"] = "SAY",
+        ["suggest"] = "SAY", ["argue"] = "SAY",
         ["reply"] = "SAY", ["mention"] = "SAY", ["explain"] = "SAY", ["describe"] = "SAY", ["shout"] = "SAY",
         ["whisper"] = "SAY", ["yell"] = "SAY", ["call"] = "SAY", ["write"] = "SAY", ["read"] = "SEE",
         ["do"] = "DO", ["make"] = "DO", ["happen"] = "HAPPEN", ["occur"] = "HAPPEN",
@@ -378,6 +385,10 @@ public static class Lexicon
         ["live"] = "LIVE", ["survive"] = "LIVE", ["die"] = "DIE", ["drown"] = "DIE",
         ["exist"] = "THERE_IS"
     };
+
+    /// <summary>Objects that are done rather than handed over: "gave Rex a bath" leaves nobody having one.</summary>
+    public static readonly HashSet<string> EventNouns = Set("kiss", "hug", "bath", "speech", "look", "call", "push", "kick", "smile", "answer",
+        "chance", "break", "ride", "party", "try", "hand", "help", "warning", "lesson", "advice", "name", "reason", "time", "shower", "talk");
 
     // ---------------- Nouns ----------------
     public static readonly Dictionary<string, string> IrregularPlurals = new(StringComparer.OrdinalIgnoreCase)

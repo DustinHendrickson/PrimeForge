@@ -47,6 +47,9 @@ public class RgVerb
     public string Aspect { get; set; } = string.Empty;
     public string Voice { get; set; } = string.Empty;
     public bool Negated { get; set; }
+
+    /// <summary>"no longer", "not ... anymore": denied now, and so before.</summary>
+    public bool Ceased { get; set; }
     public string? Modal { get; set; }
 
     /// <summary>CAN / MAYBE when the modal expresses a prime.</summary>

@@ -428,10 +428,17 @@ function reviewButtons(edgeId, onDone, fact) {
     act('confirm', 'Confirm'), act('overrule', 'Overrule'), act('misread', 'Misread'), undoable ? act('retract', 'Undo review') : null, status);
 }
 
+/** When the fact held, on the card itself: without it "has" beside "not has" reads as a contradiction, not a sale. */
+function whenTags(sources) {
+  const said = (s) => (/^(since|until)$/.test(s.when) && s.text ? `${s.when} “${s.text}”` : s.when);
+  return [...new Set(sources.filter((s) => s.when).map(said))].map((when) => el('span', { class: 'tag', text: when }));
+}
+
 function sourceLine(source) {
   const where = [source.id, source.document].filter(Boolean).join(' · ');
   return el('div', null, el('q', { text: source.text }), ' (',
     source.url ? el('a', { href: source.url, target: '_blank', rel: 'noopener', text: where }) : where,
+    source.when ? el('span', { class: 'tag', text: ` · ${source.when}` }) : null,
     source.script ? el('span', { class: 'tag', text: ` · ${source.script}` }) : null, ')');
 }
 
@@ -461,7 +468,7 @@ function factItem(fact) {
     else state.open.add(fact.edgeId);
   });
   const classes = ['fact', weak ? 'weak' : '', fact.review === 'overruled' ? 'overruled' : '', fact.background ? 'background' : '', state.fresh.has(fact.edgeId) ? 'fresh' : ''];
-  return el('li', { class: classes.filter(Boolean).join(' ') }, head, el('div', { class: 'sources' }, sourceChips(fact.sources)), more);
+  return el('li', { class: classes.filter(Boolean).join(' ') }, head, el('div', { class: 'sources' }, sourceChips(fact.sources), whenTags(fact.sources)), more);
 }
 
 function renderMemory() {

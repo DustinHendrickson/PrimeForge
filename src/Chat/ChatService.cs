@@ -102,6 +102,9 @@ public class MemorySource
     public string? Document { get; set; }
     public string? Url { get; set; }
 
+    /// <summary>When it says the fact held: past, until / since the event it tells, future; null = when it was said.</summary>
+    public string? When { get; set; }
+
     /// <summary>The Prime Script that read it.</summary>
     public string? Script { get; set; }
 }
@@ -265,6 +268,7 @@ public class ChatService
             Reliability = s.Reliability ?? defaultReliability,
             Document = s.Provenance?.DocumentTitle,
             Url = s.Provenance?.DocumentUrl,
+            When = s.Provenance?.When is { Relation: not FactTime.Undated } when ? when.ToString() : null,
             Script = s.Provenance?.ScriptId is { Length: > 0 } script ? script : null
         }).ToList()
     };

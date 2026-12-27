@@ -69,10 +69,27 @@ public class ScriptEngine : IScriptEngine
         public Dictionary<string, List<string>> FromOperators = new(StringComparer.Ordinal);
         public List<(RgClause Clause, StoryInstance Story)> Children = new();
 
+        /// <summary>When the clause says its own states hold: null in the plain present.</summary>
+        public FactTime? When;
+
         /// <summary>Appositive description → the named noun it describes.</summary>
         public Dictionary<RgNoun, RgNoun> AppositiveHeads = new(ReferenceEqualityComparer.Instance);
 
-        public IEnumerable<string> ClauseOperators => Inherited.Concat(SelfOperators);
+        /// <summary>
+        /// The operators in force, outermost first. A negation inherited from the clause above meets this clause's own
+        /// ("It is not true that John does not own a car"): two denials of one claim cancel, so neither is written.
+        /// (Two marks inside one clause, "nobody ... not", stay one negation.)
+        /// </summary>
+        public IEnumerable<string> ClauseOperators
+        {
+            get
+            {
+                var self = SelfOperators.ToList();
+                if (Inherited.Count == 0 || Inherited[^1] != "NOT") return Inherited.Concat(self);
+                var own = self.TakeWhile(o => o is "QUESTION" or "NOT").ToList();
+                return own.Contains("NOT") ? Inherited.SkipLast(1).Concat(self.Where(o => o != "NOT")) : Inherited.Concat(self);
+            }
+        }
     }
 
     private sealed class SentenceRun
@@ -133,7 +150,8 @@ public class ScriptEngine : IScriptEngine
                     Mood = mood,
                     ParentInstanceId = parent?.InstanceId,
                     Relation = tree.Relation,
-                    Marker = tree.Marker
+                    Marker = tree.Marker,
+                    Tense = tree.Relation == "xcomp" && parent != null ? parent.Tense : verb?.Tense ?? "present"
                 },
                 Reading = new ClauseReading
                 {
@@ -148,6 +166,7 @@ public class ScriptEngine : IScriptEngine
             clause.Reading.Generic = verb != null && clause.Reading.Tense == "present" && clause.Reading.Aspect == "simple"
                 && subject != null && ReferentResolver.IsGenericSubject(subject) && mood != "imperative";
             _result.Stories.Add(clause.Story);
+            clause.When = ClauseTime(clause);
 
             // 1. Resolve nouns (subjects first so pronouns in objects can find them)
             CollectNouns(clause);
@@ -237,6 +256,11 @@ public class ScriptEngine : IScriptEngine
                     var moleculeMatch = new Match { Script = new PrimeScript { ScriptId = $"molecule:{molecule.Name}" } };
                     foreach (var component in molecule.Components)
                     {
+                        if (component.Time != null)
+                        {
+                            EmitChange(clause, molecule, component, moleculeMatch);
+                            continue;
+                        }
                         foreach (var from in ResolveRef(component.From, clause, moleculeMatch))
                         foreach (var to in ResolveRef(component.To, clause, moleculeMatch))
                         {
@@ -249,6 +273,61 @@ public class ScriptEngine : IScriptEngine
             }
 
             return clause.Story;
+        }
+
+        // ------------------------------------------------------------------ time
+
+        private FactTime? ClauseTime(Clause clause)
+        {
+            var time = clause.Tree.Times.FirstOrDefault(t => t.Relation is "before" or "after" or "now" && t.Key != "now");
+            var relation = clause.Tree.Verbs.FirstOrDefault()?.Ceased == true && clause.Story.Tense == "present" ? FactTime.Since
+                : clause.Story.Tense switch { "past" => FactTime.Past, "future" => FactTime.Future, _ => null };
+            if (relation == null) return null;
+            // "He no longer owns it today" does not say the change was today
+            return relation == FactTime.Since ? new FactTime { Relation = relation, EventId = clause.Story.InstanceId } : Dated(relation, time?.Key, null);
+        }
+
+        private FactTime Dated(string relation, string? key, string? eventId)
+        {
+            var days = FactTime.Resolve(key, _engine._clock.UtcNow);
+            return new FactTime { Relation = relation, Key = key, From = days?.From, To = days?.To, EventId = eventId };
+        }
+
+        /// <summary>
+        /// When a state read from this clause holds. The clause's tense dates only what the clause itself says ("Dustin had a
+        /// car", "Rex was big"); what its noun phrases carry ("Dustin's car", "a dog named Rex", "two dogs") is undated.
+        /// </summary>
+        private static FactTime? StateTime(Clause clause, string type, RefNode from, RefNode to, RgNoun? phrase)
+        {
+            var core = RelationType.Parse(type).Core;
+            if (!FactTimeline.IsState(core)) return null;
+            var tree = clause.Tree;
+            bool Argument(RefNode node) => node.Noun is { } noun
+                && (tree.Subjects.Contains(noun) || tree.DirectObjects.Contains(noun) || tree.IndirectObjects.Contains(noun)
+                    || tree.Complements.Contains(noun) || tree.Prepositions.Any(p => p.Object == noun) || tree.Complements.Any(c => c.Prepositions.Any(p => p.Object == noun)));
+            var said = phrase == null && PhraseOf(from, to) == null && (Argument(from) || from.Noun == null) && (Argument(to) || to.Noun == null);
+            return said ? clause.When : new FactTime { Relation = FactTime.Undated };
+        }
+
+        /// <summary>
+        /// A state an event ended or began: selling ends having. Written only when the event is plainly said to have happened,
+        /// to something in particular: "did not sell", "may sell", "wants to sell", "is selling", "sells cars" change nothing.
+        /// </summary>
+        private void EmitChange(Clause clause, PrimeMolecule molecule, MoleculeComponent component, Match match)
+        {
+            var verb = clause.Tree.Verbs[0];
+            if (clause.ClauseOperators.Any() || clause.Mood == "interrogative" || verb.Modal != null && clause.Story.Tense != "future") return;
+            var happened = verb.Aspect == "perfect" || clause.Story.Tense == "past" && verb.Aspect == "simple";
+            // What has not happened yet has ended nothing; it is only expected to
+            if (!happened && (clause.Story.Tense != "future" || component.Time == FactTime.Until)) return;
+            var time = clause.Tree.Times.FirstOrDefault(t => t.Relation is "before" or "after" or "now" && t.Key != "now");
+            foreach (var from in ResolveRef(component.From, clause, match))
+            foreach (var to in ResolveRef(component.To, clause, match))
+            {
+                if (from.Scope != EdgeScope.Instance || to.Scope != EdgeScope.Instance || to.Noun != null && Lexicon.EventNouns.Contains(to.Noun.Lemma)) continue;
+                Emit(clause, component.Relation, from, to, $"molecule:{molecule.Name}", molecule.Name, 0, Array.Empty<string>(), from.Noun?.NodeId,
+                    when: Dated(happened ? component.Time! : FactTime.Future, time?.Key, clause.Story.InstanceId));
+            }
         }
 
         // ------------------------------------------------------------------ collection
@@ -514,7 +593,12 @@ public class ScriptEngine : IScriptEngine
                 if (to.Adjective != null && !unwrapped) wrappers.AddRange(IntensifierOperators(clause, to.Adjective));
                 if (action.Wrap != null) wrappers.Add(action.Wrap);
                 Emit(clause, Compose(wrappers, type), from, to, match.Script.ScriptId, match.Script.PrimeType, actionIndex, wrappers, from.Noun?.NodeId,
-                    match.Script.Lexical ? new Dictionary<string, string> { ["lexical"] = "true" } : null);
+                    match.Script.Lexical ? new Dictionary<string, string> { ["lexical"] = "true" } : null,
+                    unwrapped ? null : StateTime(clause, type, from, to, null));
+                // "John no longer owns the truck": he does not now, and he did
+                if (!unwrapped && clause.Tree.Verbs.FirstOrDefault()?.Ceased == true && wrappers is ["NOT"] && FactTimeline.IsState(type))
+                    Emit(clause, type, from, to, match.Script.ScriptId, match.Script.PrimeType, actionIndex, Array.Empty<string>(), from.Noun?.NodeId,
+                        when: new FactTime { Relation = FactTime.Until, EventId = clause.Story.InstanceId });
                 if (type == "HAS" && wrappers.Count == 0) RememberPossession(clause, from, to);
             }
         }
@@ -579,7 +663,11 @@ public class ScriptEngine : IScriptEngine
             // "How big is Rex?": the adjective only names the dimension asked about
             Emit(clause, Compose(wrappers, "DESCRIPTOR"), thing, new RefNode(SemanticNode.BuildId(adjective), adjective, EdgeScope.Typical),
                 match.Script.ScriptId, match.Script.PrimeType, actionIndex, wrappers, thing.Noun?.NodeId,
-                wh != null ? new Dictionary<string, string> { ["wh"] = wh } : null);
+                wh != null ? new Dictionary<string, string> { ["wh"] = wh } : null, StateTime(clause, "DESCRIPTOR", thing, thing, phrase));
+            if (clause.Tree.Verbs.FirstOrDefault()?.Ceased == true && wrappers is ["NOT"])
+                Emit(clause, "DESCRIPTOR", thing, new RefNode(SemanticNode.BuildId(adjective), adjective, EdgeScope.Typical), match.Script.ScriptId,
+                    match.Script.PrimeType, actionIndex, Array.Empty<string>(), thing.Noun?.NodeId,
+                    when: new FactTime { Relation = FactTime.Until, EventId = clause.Story.InstanceId });
         }
 
         private static bool IsComplement(Clause clause, AdjectiveRef adjective) =>
@@ -850,7 +938,7 @@ public class ScriptEngine : IScriptEngine
         // ------------------------------------------------------------------ emit
 
         private void Emit(Clause clause, string type, RefNode from, RefNode to, string scriptId, string prime, int actionIndex,
-            IEnumerable<string> wrappers, string? rgNodeId, Dictionary<string, string>? metadata = null)
+            IEnumerable<string> wrappers, string? rgNodeId, Dictionary<string, string>? metadata = null, FactTime? when = null)
         {
             if (from.Id == to.Id) return;
             var key = $"{from.Id}|{type}|{to.Id}";
@@ -863,6 +951,8 @@ public class ScriptEngine : IScriptEngine
                     if (!also.Contains(scriptId)) also.Add(scriptId);
                     existing.Metadata["alsoScripts"] = string.Join(",", also);
                 }
+                // "Dustin sold his car": the phrase only says it was his; the sale says until when
+                if (existing.Provenance.When?.Relation == FactTime.Undated && when?.Relation != FactTime.Undated) existing.Provenance.When = when;
                 return;
             }
 
@@ -883,7 +973,8 @@ public class ScriptEngine : IScriptEngine
                     SentenceId = SentenceId,
                     RgNodeId = rgNodeId ?? string.Empty,
                     ParseNodeId = clause.Story.InstanceId,
-                    Timestamp = _engine._clock.UtcNow
+                    Timestamp = _engine._clock.UtcNow,
+                    When = when
                 }
             };
             triple.Metadata["script"] = scriptId;
