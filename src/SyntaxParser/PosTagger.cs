@@ -239,6 +239,12 @@ public class PosTagger
             Set(t, "RB", "adverb");
             return;
         }
+        // "came back to Ohio", not "hurt his back"
+        if (l == "back" && prev?.IsVerb == true && (next == null || next.Lower == "home" || next.Tag == "PUNCT" || Lexicon.Prepositions.Contains(next.Lower)))
+        {
+            Set(t, "RB", "adverb");
+            return;
+        }
         if (l == "home") { Set(t, prev?.IsVerb == true ? "RB" : "NN", "home"); return; }
 
         if (Lexicon.Comparative(l) is { } comparative && !Lexicon.Adjectives.Contains(l))
@@ -302,6 +308,9 @@ public class PosTagger
                 }
                 if (tag == "VBP" && prev?.Tag == "MD") tag = "VB";
                 if (tag == "VBP" && prev?.Tag == "TO") tag = "VB";
+                // "Dustin put the book down": were it the present, he puts it
+                if (tag == "VBP" && (prev?.Tag is "NNP" or "NN" || prev?.Lower is "he" or "she" or "it") && !(i > 1 && tokens[i - 2].Tag == "CC")
+                    && Lexicon.IrregularVerbs.TryGetValue(lemma, out var same) && same.Past == lemma) tag = "VBD";
                 SetVerb(t, lemma, tag, "verb");
                 return;
             }

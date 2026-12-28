@@ -1,5 +1,12 @@
 namespace PrimeForge;
 
+/// <summary>Which change of a state a question asks about.</summary>
+public static class Changes
+{
+    public const string Begin = "begin";
+    public const string End = "end";
+}
+
 /// <summary>
 /// Residential Grammar Tree for one clause: the canonical, purely syntactic input to Prime Scripts.
 /// Subordinate, complement, infinitive, coordinate and relative clauses are nested in Clauses.
@@ -22,6 +29,12 @@ public class RgTreeDto
 
     /// <summary>A quoted utterance ("I am tired," said the boy): I / you refer to the quoted speaker and addressee.</summary>
     public bool DirectSpeech { get; set; }
+
+    /// <summary>"Where was John before?": what was so before what is so now.</summary>
+    public bool Earlier { get; set; }
+
+    /// <summary>"When did John stop owning it?" asks when owning ended; "start", when it began (see Changes).</summary>
+    public string? Change { get; set; }
 
     /// <summary>Wh-word of a question (where, who, what...).</summary>
     public string? WhWord { get; set; }

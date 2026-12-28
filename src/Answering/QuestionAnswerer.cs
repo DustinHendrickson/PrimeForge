@@ -28,10 +28,12 @@ public class QuestionAnswerer : IQuestionAnswerer
     private readonly IClock _clock;
     private readonly ReinforcementConfig _config;
     private readonly InterpretationStore _interpretations;
+    private readonly IReinforcementEngine _engine;
 
     public QuestionAnswerer(IReadingService reading, DiscourseStore discourses, ISemanticEdgeRepository repository,
-        ISemanticGraphService graph, IClock clock, ReinforcementConfig config, InterpretationStore? interpretations = null)
+        ISemanticGraphService graph, IClock clock, ReinforcementConfig config, InterpretationStore? interpretations = null, IReinforcementEngine? engine = null)
     {
+        _engine = engine ?? new ReinforcementEngine(config, clock);
         _interpretations = interpretations ?? new InterpretationStore();
         _reading = reading;
         _discourses = discourses;
@@ -47,8 +49,8 @@ public class QuestionAnswerer : IQuestionAnswerer
         var result = new AskResult();
         foreach (var sentence in (await _reading.CompileAsync(request.Question, discourse)).Sentences.Where(s => s.RgTree.Mood == "interrogative"))
         {
-            var answer = await AnswerAsync(sentence);
-            if (request.Reinforce) await ReinforceAsync(answer, request.SourceId);
+            var answer = await AnswerAsync(sentence, request.KnownAsOf);
+            if (request.Reinforce && request.KnownAsOf == null) await ReinforceAsync(answer, request.SourceId);
             result.Answers.Add(answer);
         }
         return result;
@@ -68,11 +70,14 @@ public class QuestionAnswerer : IQuestionAnswerer
     /// A question that can itself be read more than one way ("Is she tired?") is answered each way. One answer for all of
     /// them is the answer; otherwise it says what it depends on.
     /// </summary>
-    public async Task<Answer> AnswerAsync(SentenceReading question)
+    public Task<Answer> AnswerAsync(SentenceReading question) => AnswerAsync(question, null);
+
+    /// <param name="asOf">Answer from what had been read by then, as it would have been answered at that moment.</param>
+    private async Task<Answer> AnswerAsync(SentenceReading question, DateTime? asOf)
     {
-        if (question.Interpretation is not { } own) return await AnswerFromMemoryAsync(question, question.Result, new Dictionary<string, string>());
+        if (question.Interpretation is not { } own) return await AnswerFromMemoryAsync(question, question.Result, new Dictionary<string, string>(), asOf);
         var answers = new List<(string If, Answer Answer)>();
-        foreach (var variant in own.Variants) answers.Add((own.Describe(variant), await AnswerFromMemoryAsync(question, variant.Result, Meant(own, variant))));
+        foreach (var variant in own.Variants) answers.Add((own.Describe(variant), await AnswerFromMemoryAsync(question, variant.Result, Meant(own, variant), asOf)));
         if (!own.TooMany && SameAnswer(answers)) return answers[0].Answer;
         return Depends(answers[0].Answer, answers.SelectMany(a => a.Answer.Readings.Count > 0
             ? a.Answer.Readings.Select(r => new AnswerReading { If = $"{a.If}, and {r.If}", Verdict = r.Verdict, Text = r.Text, InterpretationId = r.InterpretationId, Sentence = r.Sentence })
@@ -84,10 +89,11 @@ public class QuestionAnswerer : IQuestionAnswerer
     /// answer? If all agree, that is the answer whichever was meant.
     /// </summary>
     /// <param name="meant">What the question itself takes open words to mean, by the choice that first asked it.</param>
-    private async Task<Answer> AnswerFromMemoryAsync(SentenceReading question, SemanticResult reading, IReadOnlyDictionary<string, string> meant)
+    private async Task<Answer> AnswerFromMemoryAsync(SentenceReading question, SemanticResult reading, IReadOnlyDictionary<string, string> meant, DateTime? asOf)
     {
-        var open = _interpretations.Open();
-        var settled = await new Session(Suppose(open, meant), _config.DecidingReliability).AnswerAsync(question, reading);
+        var open = _interpretations.Open().Where(i => asOf == null || i.RecordedAt <= asOf).ToList();
+        var memory = asOf is { } then ? new MemoryAsOf(_repository, then, _engine) : (IFactReader)_repository;
+        var settled = await new Session(Suppose(memory, open, meant), _config.DecidingReliability).AnswerAsync(question, reading);
         if (settled.Verdict != Verdicts.Unknown) return settled;
 
         var asked = reading.Triples.SelectMany(t => new[] { t.ResolvedSubjectId, t.ResolvedObjectId }).Where(id => !IsStory(id)).ToHashSet(StringComparer.Ordinal);
@@ -105,7 +111,7 @@ public class QuestionAnswerer : IQuestionAnswerer
             {
                 var both = new Dictionary<string, string>(meant);
                 foreach (var (choice, option) in Meant(item, variant)) both[choice] = option;
-                answers.Add((item.Describe(variant), await new Session(Suppose(open, both), _config.DecidingReliability).AnswerAsync(question, reading)));
+                answers.Add((item.Describe(variant), await new Session(Suppose(memory, open, both), _config.DecidingReliability).AnswerAsync(question, reading)));
             }
             // A reading that decides nothing can still have something to say: "only reported: Anna says..."
             if (answers.All(a => a.Answer.Verdict == Verdicts.Unknown && a.Answer.Context.Count <= settled.Context.Count)) continue;
@@ -122,9 +128,8 @@ public class QuestionAnswerer : IQuestionAnswerer
     }
 
     /// <summary>Memory as it would be if the open words meant this: every sentence that leaves only one reading of is taken that way.</summary>
-    private IFactReader Suppose(IReadOnlyList<Interpretation> open, IReadOnlyDictionary<string, string> meant)
+    private IFactReader Suppose(IFactReader memory, IReadOnlyList<Interpretation> open, IReadOnlyDictionary<string, string> meant)
     {
-        IFactReader memory = _repository;
         if (meant.Count == 0) return memory;
         foreach (var item in open)
         {
@@ -237,8 +242,7 @@ public class QuestionAnswerer : IQuestionAnswerer
     private static readonly HashSet<string> Hierarchy = new(StringComparer.Ordinal) { "IS", "KIND" };
 
     /// <summary>Relations that say where something is; BE_SOMEWHERE (where-questions) is answered by any of them.</summary>
-    private static readonly HashSet<string> Spatial = new(StringComparer.Ordinal)
-        { "BE_SOMEWHERE", "INSIDE", "ABOVE", "BELOW", "NEAR", "FAR", "SIDE", "on(thing, surface)" };
+    private static bool Spatial(string core) => FactTimeline.IsPlace(core);
 
     /// <summary>Attitudes are about the kind itself: liking one cat does not show liking cats.</summary>
     private static readonly HashSet<string> KindObjectCores = new(StringComparer.Ordinal)
@@ -357,7 +361,7 @@ public class QuestionAnswerer : IQuestionAnswerer
         public List<string> Operators { get; init; } = new();
 
         /// <summary>The time asked about: the question's tense, or any time for a phrase that only identifies ("Dustin's car").</summary>
-        public TimeLens Lens { get; init; } = TimeLens.Present;
+        public TimeLens Lens { get; set; } = TimeLens.Present;
         public abstract IEnumerable<Term> Terms { get; }
         public abstract override string ToString();
     }
@@ -376,7 +380,7 @@ public class QuestionAnswerer : IQuestionAnswerer
         public bool Downward => !IsHierarchy && !KindObjectCores.Contains(Core);
 
         public bool Matches(string edgeCore) =>
-            Core == "BE_SOMEWHERE" ? Spatial.Contains(edgeCore) : IsHierarchy ? Hierarchy.Contains(edgeCore) : edgeCore == Core;
+            Core == "BE_SOMEWHERE" ? Spatial(edgeCore) : IsHierarchy ? Hierarchy.Contains(edgeCore) : edgeCore == Core;
 
         public override string ToString() => $"{RelationType.Compose(Operators, Core)}: {{{From}, {To}}}";
     }
@@ -443,7 +447,7 @@ public class QuestionAnswerer : IQuestionAnswerer
     /// (<paramref name="claims"/>) are the facts it asserts, operators and all ("Pingu cannot fly" asks for NOT(CAN)).
     /// Either way, someone or something the sentence introduces ("a dog") is an unknown to be found.
     /// </summary>
-    private static List<Goal> BuildGoals(SemanticResult result, bool claims = false)
+    private static List<Goal> BuildGoals(SemanticResult result, bool claims = false, RgTreeDto? question = null)
     {
         var triples = result.Triples;
         var introduced = triples.Where(t => t.Provenance.ScriptId == "referent")
@@ -537,9 +541,12 @@ public class QuestionAnswerer : IQuestionAnswerer
             goals.Add(new RelationGoal
             {
                 Core = core, Operators = Asked(type.Wrappers), From = from, To = to,
-                Lens = FactTimeline.IsState(core) ? TimeLens.Of(t.Provenance.When) : TenseOf(t.Provenance.ParseNodeId)
+                Lens = !FactTimeline.IsState(core) ? TenseOf(t.Provenance.ParseNodeId)
+                    : TimeLens.Of(t.Provenance.When) with { Living = FactTimeline.IsPlace(core) && Living(t.Provenance.ParseNodeId) }
             });
         }
+
+        bool Living(string storyId) => result.Stories.FirstOrDefault(s => s.InstanceId == storyId)?.Prime == "LIVE";
 
         // An event is asked about in its own tense; that decides which of its participants' states are looked at
         TimeLens TenseOf(string storyId) => result.Stories.FirstOrDefault(s => s.InstanceId == storyId)?.Tense == "past"
@@ -552,6 +559,8 @@ public class QuestionAnswerer : IQuestionAnswerer
         {
             var story = result.Stories.FirstOrDefault(s => s.InstanceId == storyId);
             if (story == null || story.Event.Length == 0) continue;
+            // Living somewhere is a state that can end; that it was once told as an event would go on for ever
+            if (story.Prime == "LIVE" && goals.Any(g => g.Lens.Living)) continue;
             goals.Add(new StoryGoal
             {
                 Event = story.Event,
@@ -562,6 +571,11 @@ public class QuestionAnswerer : IQuestionAnswerer
                     .Select(t => (t.Type, TermFor(t.ResolvedObjectId, t.Object)))
                     .ToList()
             });
+        }
+        foreach (var goal in goals.OfType<RelationGoal>().Where(g => FactTimeline.IsState(g.Core)))
+        {
+            if (question?.Earlier == true) goal.Lens = goal.Lens with { Earlier = true, Latest = question.WhWord == "where" };
+            if (question?.Change != null) goal.Lens = TimeLens.Any with { Living = goal.Lens.Living };
         }
         return goals.DistinctBy(g => (g.ToString(), g.Lens)).ToList();
     }
@@ -781,6 +795,9 @@ public class QuestionAnswerer : IQuestionAnswerer
         /// <summary>The time the goal being solved asks about. Every edge the solver reads is read through it.</summary>
         private TimeLens _lens = TimeLens.Any;
 
+        /// <summary>The question is where someone lives: a visit is not worth mentioning as the end of it.</summary>
+        private bool _living;
+
         /// <summary>
         /// A denial about one individual, which does not deny its kind: having sold one truck is not having no truck. "Dustin
         /// does not have a car" also names an individual, but one that sentence itself introduced: it stands for any car.
@@ -795,7 +812,15 @@ public class QuestionAnswerer : IQuestionAnswerer
                 || introducedBy.Count > 0 && s.Provenance.SentenceId.Length > 0 && !introducedBy.Contains(s.Provenance.SentenceId)));
         }
 
-        private async Task<bool> HoldsAsync(SemanticEdge edge) => FactTimeline.Bears(edge, await EdgesAsync(edge.FromNodeId), _lens, Weak);
+        private async Task<bool> HoldsAsync(SemanticEdge edge) => FactTimeline.Bears(edge, await HistoryAsync(edge.FromNodeId), _lens, Weak);
+
+        private readonly Dictionary<string, FactHistory> _histories = new(StringComparer.Ordinal);
+
+        private async Task<FactHistory> HistoryAsync(string node)
+        {
+            if (!_histories.TryGetValue(node, out var history)) _histories[node] = history = await FactHistory.LoadAsync(node, EdgesAsync);
+            return history;
+        }
 
         /// <summary>
         /// The most specific level decides, among the stronger claims first. Weak claims decide only when no stronger
@@ -813,8 +838,9 @@ public class QuestionAnswerer : IQuestionAnswerer
         public async Task<Answer> AnswerAsync(SentenceReading sentence, SemanticResult reading)
         {
             var answer = new Answer { Question = sentence.Text, SentenceId = sentence.SentenceId, WhWord = sentence.RgTree.WhWord };
-            var goals = BuildGoals(reading);
+            var goals = BuildGoals(reading, question: sentence.RgTree);
             answer.Goals = goals.Select(g => g.ToString()).ToList();
+            _living = goals.Any(g => g.Lens.Living);
             if (goals.Count == 0)
             {
                 answer.Text = "Unknown: the question names nothing to look for.";
@@ -826,7 +852,8 @@ public class QuestionAnswerer : IQuestionAnswerer
             solutions = await ScopeQuantitiesAsync(solutions);
             answer.Context = await RenderAsync(solutions.SelectMany(s => s.Outcomes).SelectMany(o => o.Outcome.Context));
 
-            if (answer.WhWord == null) await AnswerYesNoAsync(answer, goals, solutions);
+            if (sentence.RgTree.Change is { } change) await AnswerChangeAsync(answer, change, solutions);
+            else if (answer.WhWord == null) await AnswerYesNoAsync(answer, goals, solutions);
             else await AnswerWhAsync(answer, goals, solutions);
             return answer;
         }
@@ -942,6 +969,30 @@ public class QuestionAnswerer : IQuestionAnswerer
         }
 
         private static string Told(AnswerEvidence e) => (e.Note ?? e.Line) + (e.When != null ? $" ({e.When})" : string.Empty);
+
+        /// <summary>"When did John stop owning the truck?": the event that ended the state, or for "start" the one that began it.</summary>
+        private async Task AnswerChangeAsync(Answer answer, string change, List<Solution> solutions)
+        {
+            foreach (var (goal, outcome) in solutions.SelectMany(s => s.Outcomes).Where(o => o.Outcome.Polarity == Polarity.Positive && o.Goal is RelationGoal g && FactTimeline.IsState(g.Core)))
+            {
+                foreach (var claim in outcome.Claims)
+                {
+                    var edge = claim.Proof.Edge;
+                    var history = await HistoryAsync(edge.FromNodeId);
+                    var source = change == Changes.End ? FactTimeline.Ending(edge, history, goal.Lens.Living, Weak) : FactTimeline.Beginning(edge, history, goal.Lens.Living);
+                    if (source == null) continue;
+                    var when = source.Provenance?.When;
+                    // Told without a date, it had happened by the time it was told
+                    var name = when?.Key is { } key ? when.From is { } day ? $"{key} ({day:yyyy-MM-dd})" : key : $"by {source.Timestamp:yyyy-MM-dd}";
+                    if (answer.Items.Any(i => i.Name == name)) continue;
+                    answer.Items.Add(new AnswerItem { NodeId = name, Name = name, Relation = "TIME", Confidence = claim.Confidence, Evidence = await RenderAsync(claim.Proofs) });
+                }
+            }
+            answer.Evidence = answer.Items.SelectMany(i => i.Evidence).DistinctBy(e => e.EdgeId).ToList();
+            answer.Verdict = answer.Items.Count > 0 ? Verdicts.Answered : Verdicts.Unknown;
+            answer.Confidence = answer.Items.Count > 0 ? answer.Items.Max(i => i.Confidence) : 0;
+            answer.Text = answer.Items.Count > 0 ? string.Join(", ", answer.Items.Select(i => i.Name)) : "Unknown.";
+        }
 
         private async Task AnswerWhAsync(Answer answer, List<Goal> goals, List<Solution> solutions)
         {
@@ -1322,6 +1373,8 @@ public class QuestionAnswerer : IQuestionAnswerer
                     var polarity = Classify(type.Wrappers, goal.Operators);
                     if (polarity == null) continue;
                     if (target.Value.Flip) polarity = Flip(polarity.Value);
+                    // Not in the garden may still be in the city
+                    if (target.Value.Rule == "contained" && polarity == Polarity.Negative) continue;
                     var level = step.Distance + target.Value.Level;
                     var proof = new Proof(edge, level > 0 ? "inherited" : target.Value.Rule, polarity.Value);
                     if (polarity == Polarity.Reported)
@@ -1831,17 +1884,19 @@ public class QuestionAnswerer : IQuestionAnswerer
         }
 
         /// <param name="anyTime">Also edges that say nothing about the time asked about; the caller must check HoldsAsync.</param>
-        private async Task<IEnumerable<SemanticEdge>> OutAsync(string node, bool anyTime = false)
-        {
-            var edges = await EdgesAsync(node);
-            return edges.Where(e => e.FromNodeId == node && Asserted(e) && (anyTime || FactTimeline.Bears(e, edges, _lens, Weak)));
-        }
+        private async Task<IEnumerable<SemanticEdge>> OutAsync(string node, bool anyTime = false) =>
+            await HoldingAsync((await EdgesAsync(node)).Where(e => e.FromNodeId == node && Asserted(e)), anyTime);
 
-        private async Task<IEnumerable<SemanticEdge>> InAsync(string node, bool anyTime = false)
+        private async Task<IEnumerable<SemanticEdge>> InAsync(string node, bool anyTime = false) =>
+            await HoldingAsync((await EdgesAsync(node)).Where(e => e.ToNodeId == node && Asserted(e)), anyTime);
+
+        private async Task<IEnumerable<SemanticEdge>> HoldingAsync(IEnumerable<SemanticEdge> edges, bool anyTime)
         {
-            // Both ends hold every edge between them, so a change is found from either side
-            var edges = await EdgesAsync(node);
-            return edges.Where(e => e.ToNodeId == node && Asserted(e) && (anyTime || FactTimeline.Bears(e, edges, _lens, Weak)));
+            if (anyTime) return edges;
+            var holding = new List<SemanticEdge>();
+            foreach (var edge in edges)
+                if (!FactTimeline.IsState(RelationType.Parse(edge.Type).Core) || await HoldsAsync(edge)) holding.Add(edge);
+            return holding;
         }
 
         private async Task<SemanticNode?> NodeAsync(string id)
@@ -1874,8 +1929,15 @@ public class QuestionAnswerer : IQuestionAnswerer
 
         private Task<List<Step>> SubtypesAsync(string kind) => ClosureAsync(kind, _subtypes, outgoing: false, IsPlainHierarchy);
 
-        private Task<List<Step>> ContainersAsync(string place) =>
-            ClosureAsync(place, _containers, outgoing: true, e => RelationType.Parse(e.Type) is { Core: "INSIDE" } t && Classify(t.Wrappers, Array.Empty<string>()) == Polarity.Positive);
+        private async Task<List<Step>> ContainersAsync(string place)
+        {
+            // Whoever lives in Austin lives in Texas because of where Austin is, not where it lives
+            var asked = _lens;
+            _lens = asked with { Living = false, Earlier = false, Latest = false };
+            var containers = await ClosureAsync(place, _containers, outgoing: true, e => RelationType.Parse(e.Type) is { Core: "INSIDE" } t && Classify(t.Wrappers, Array.Empty<string>()) == Polarity.Positive);
+            _lens = asked;
+            return containers;
+        }
 
         /// <summary>Breadth-first closure over asserted edges; each step's path runs upward (from the lower node to the higher).</summary>
         private async Task<List<Step>> ClosureAsync(string start, Dictionary<(string Node, TimeLens Lens), List<Step>> cache, bool outgoing, Func<SemanticEdge, bool> follow)
@@ -1974,7 +2036,7 @@ public class QuestionAnswerer : IQuestionAnswerer
                     Polarity = Lower(proof.Polarity),
                     Confidence = edge.Confidence,
                     Sources = edge.Sources.Select(s => s.SourceId).Distinct().ToList(),
-                    When = FactTimeline.Describe(edge, await EdgesAsync(edge.FromNodeId), Weak),
+                    When = FactTimeline.Describe(edge, await HistoryAsync(edge.FromNodeId), Weak, _living),
                     Assertions = edge.Sources.Select(s => new AnswerAssertion
                     {
                         Source = s.SourceId, Sentence = s.RawText, RecordedAt = s.Timestamp, SentenceId = s.Provenance?.SentenceId ?? string.Empty,

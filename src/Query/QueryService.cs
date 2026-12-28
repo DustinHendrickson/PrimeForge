@@ -135,7 +135,7 @@ public class QueryService : IQueryService
                     EdgeId = fact.Edge.Id,
                     Confidence = fact.Edge.Confidence,
                     Strength = fact.RetrievalProbability,
-                    When = FactTimeline.Describe(fact.Edge, await _edgeRepo.GetEdgesForNodeAsync(fact.Edge.FromNodeId), Weak),
+                    When = FactTimeline.Describe(fact.Edge, await FactHistory.LoadAsync(fact.Edge.FromNodeId, _edgeRepo.GetEdgesForNodeAsync), Weak),
                     Sources = fact.Edge.Sources.Select(s => s.SourceId).Distinct().ToList()
                 });
             }
@@ -158,8 +158,8 @@ public class QueryService : IQueryService
     /// <summary>What is so now: a car that was sold is not listed as had.</summary>
     private async Task<List<SemanticEdge>> OutgoingAsync(string nodeId, string type)
     {
-        var edges = await _edgeRepo.GetEdgesForNodeAsync(nodeId);
-        return edges.Where(e => e.FromNodeId == nodeId && e.Type == type && FactTimeline.Bears(e, edges, TimeLens.Present, Weak)).ToList();
+        var history = await FactHistory.LoadAsync(nodeId, _edgeRepo.GetEdgesForNodeAsync);
+        return history.Edges.Where(e => e.FromNodeId == nodeId && e.Type == type && FactTimeline.Bears(e, history, TimeLens.Present, Weak)).ToList();
     }
 
     private bool Weak(SemanticEdge edge) => edge.Confidence < _config.DecidingReliability

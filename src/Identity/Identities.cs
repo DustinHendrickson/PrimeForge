@@ -8,6 +8,9 @@ public class NameDecision
     /// <summary>The one meant, or the first guess while Status is open.</summary>
     public string Id { get; set; } = string.Empty;
 
+    /// <summary>Known as a place (things are in it), known as someone, or null: nothing tells.</summary>
+    public bool? Place { get; set; }
+
     /// <summary>Null when there was nothing to decide.</summary>
     public Choice? Choice { get; set; }
 }
@@ -59,13 +62,17 @@ public static class Identities
         var places = new List<string>();
         var looks = new List<string>();
         var rest = new List<string>();
-        foreach (var edge in (await memory.GetEdgesForNodeAsync(id)).Where(e => Said(e) && !Story(e.FromNodeId) && !Story(e.ToNodeId)))
+        var history = await FactHistory.LoadAsync(id, memory.GetEdgesForNodeAsync);
+        foreach (var edge in history.Edges.Where(e => Said(e) && !Story(e.FromNodeId) && !Story(e.ToNodeId)))
         {
             var otherId = edge.FromNodeId == id ? edge.ToNodeId : edge.FromNodeId;
             if (otherId == id) continue;
             var other = (await memory.GetNodeAsync(otherId))?.Name is { Length: > 0 } known ? known : otherId;
             if (edge.FromNodeId == id && edge.Type == "IS") { if (!Broad.Contains(other)) kinds.Add(other); }
-            else if (edge.FromNodeId == id && edge.Type is "BE_SOMEWHERE" or "INSIDE") places.Add(other);
+            else if (edge.FromNodeId == id && edge.Type is "BE_SOMEWHERE" or "INSIDE")
+            {
+                if (FactTimeline.Bears(edge, history, TimeLens.Present, _ => false)) places.Add(other);
+            }
             else if (edge.FromNodeId == id && edge.Type == "DESCRIPTOR") looks.Add(other);
             else if (edge.Type is "HAS" or "MEET" or "SEE" or "LIKE") rest.Add(edge.FromNodeId == id ? $"{Verb(edge.Type)} {other}" : $"{other} {Verb(edge.Type)} them");
         }

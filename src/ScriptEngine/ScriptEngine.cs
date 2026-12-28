@@ -311,8 +311,21 @@ public class ScriptEngine : IScriptEngine
                 && (tree.Subjects.Contains(noun) || tree.DirectObjects.Contains(noun) || tree.IndirectObjects.Contains(noun)
                     || tree.Complements.Contains(noun) || tree.Prepositions.Any(p => p.Object == noun) || tree.Complements.Any(c => c.Prepositions.Any(p => p.Object == noun)));
             var said = phrase == null && PhraseOf(from, to) == null && (Argument(from) || from.Noun == null) && (Argument(to) || to.Noun == null);
-            return said ? clause.When : new FactTime { Relation = FactTime.Undated };
+            if (!said) return new FactTime { Relation = FactTime.Undated };
+            return Arrives(clause, core, from, to) ? new FactTime { Relation = FactTime.Since, Key = clause.When?.Key, From = clause.When?.From, To = clause.When?.To, EventId = clause.Story.InstanceId } : clause.When;
         }
+
+        /// <summary>"Put the book on the table", "ran into the house", "arrived in Rome": where it is from then on, not only where it once was.</summary>
+        private static bool Arrives(Clause clause, string core, RefNode from, RefNode to)
+        {
+            if (!FactTimeline.IsPlace(core) || to.Noun != null && Lexicon.Nowhere.Contains(to.Noun.Lemma.ToLowerInvariant()) || clause.Mood == "interrogative" || clause.ClauseOperators.Any() || !Happened(clause)) return false;
+            var verb = clause.Tree.Verbs[0];
+            if (from.Noun is { } thing && clause.Tree.DirectObjects.Contains(thing)) return Lexicon.PlacementVerbs.Contains(verb.Lemma);
+            return verb.Lemma == "arrive" || verb.Prime == "MOVE" && (to.Prep is "into" or "onto");
+        }
+
+        private static bool Happened(Clause clause) => clause.Tree.Verbs.FirstOrDefault() is { } verb
+            && (verb.Aspect == "perfect" || clause.Story.Tense == "past" && verb.Aspect == "simple");
 
         /// <summary>
         /// A state an event ended or began: selling ends having. Written only when the event is plainly said to have happened,
@@ -322,7 +335,8 @@ public class ScriptEngine : IScriptEngine
         {
             var verb = clause.Tree.Verbs[0];
             if (clause.ClauseOperators.Any() || clause.Mood == "interrogative" || verb.Modal != null && clause.Story.Tense != "future") return;
-            var happened = verb.Aspect == "perfect" || clause.Story.Tense == "past" && verb.Aspect == "simple";
+            var happened = Happened(clause);
+            var place = FactTimeline.IsPlace(RelationType.Parse(component.Relation).Core);
             // What has not happened yet has ended nothing; it is only expected to
             if (!happened && (clause.Story.Tense != "future" || component.Time == FactTime.Until)) return;
             var time = clause.Tree.Times.FirstOrDefault(t => t.Relation is "before" or "after" or "now" && t.Key != "now");
@@ -330,6 +344,8 @@ public class ScriptEngine : IScriptEngine
             foreach (var to in ResolveRef(component.To, clause, match))
             {
                 if (from.Scope != EdgeScope.Instance || to.Scope != EdgeScope.Instance || to.Noun != null && Lexicon.EventNouns.Contains(to.Noun.Lemma)) continue;
+                // "Came to the conclusion", "arrived in March": nowhere to be
+                if (place && (from.Id == to.Id || to.Noun is { } goal && Lexicon.Nowhere.Contains(goal.Lemma.ToLowerInvariant()))) continue;
                 Emit(clause, component.Relation, from, to, $"molecule:{molecule.Name}", molecule.Name, 0, Array.Empty<string>(), from.Noun?.NodeId,
                     when: Dated(happened ? component.Time! : FactTime.Future, time?.Key, clause.Story.InstanceId));
             }
@@ -834,6 +850,15 @@ public class ScriptEngine : IScriptEngine
                     .Select(p => Node(clause, p.Object!) is { } node ? node with { Prep = p.Preposition } : null)
                     .Where(n => n != null).Select(n => n!).ToList();
             }
+            // Only what one can be in: "the kitchen", "Texas". A name nothing is known of is one after a verb of motion ("went to
+            // Rome"), but not as what was left ("left Maria").
+            if (reference.StartsWith("place:"))
+            {
+                var inner = reference["place:".Length..];
+                var toward = tree.Prepositions.Any(p => p.Preposition is "to" or "into");
+                return ResolveRef(inner == "object" ? inner : $"pobj:{inner}", clause, match)
+                    .Where(n => n.Noun != null && IsSomewhere(n, assume: inner != "object" && toward)).ToList();
+            }
             if (reference.StartsWith("clause:"))
             {
                 var key = reference["clause:".Length..];
@@ -852,6 +877,7 @@ public class ScriptEngine : IScriptEngine
             {
                 case "subject": return Nouns(tree.Subjects);
                 case "object": return Nouns(tree.DirectObjects);
+                case "lone_subject": return tree.DirectObjects.Count > 0 ? new List<RefNode>() : Nouns(tree.Subjects);
                 case "indirect_object": return Nouns(tree.IndirectObjects);
                 case "complement": return Nouns(tree.Complements.Where(c => !c.IsAdjective));
                 case "first_subject": return Nouns(tree.Subjects.Take(1));
@@ -907,6 +933,14 @@ public class ScriptEngine : IScriptEngine
 
         private static RefNode StoryNode(StoryInstance story) =>
             new(story.InstanceId, story.Event.Length > 0 ? $"story:{story.Event}" : "story", EdgeScope.Instance);
+
+        private bool IsSomewhere(RefNode node, bool assume)
+        {
+            if (!node.Noun!.IsProperNoun) return Lexicon.InNounClass(node.Noun.Lemma, "place");
+            if (_discourse.Said.Any(f => f.To == node.Id && (f.Type is "BE_SOMEWHERE" or "INSIDE"))) return true;
+            if (_discourse.Pass?.Names.GetValueOrDefault(node.Noun.NodeId)?.Place is { } known) return known;
+            return assume && !_discourse.Mentions.Any(m => m.Id == node.Id && (m.Person || m.Gender is "masculine" or "feminine"));
+        }
 
         private static RefNode? Node(Clause clause, RgNoun noun) =>
             clause.Resolved.TryGetValue(noun, out var r) ? new RefNode(r.Id, r.Name, r.Scope, noun) : null;

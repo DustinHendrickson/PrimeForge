@@ -242,7 +242,7 @@ shared names, where entries can be joined.
 
 ## Asking Questions
 
-`POST /api/query/ask` with `{ "question", "conversationId", "reinforce" }` reads the question through the same pipeline
+`POST /api/query/ask` with `{ "question", "conversationId", "reinforce", "knownAsOf" }` reads the question through the same pipeline
 (nothing is written), turns its `QUESTION(...)` facts into goals over the graph, and answers each question sentence:
 
 ```
@@ -284,6 +284,10 @@ Can Tweety fly?  → yes (0.49)  Yes: IS: {Tweety, bird}; bird can fly
   ```
 
   Two plain statements that disagree are not a change: the answer is `conflicting`.
+- Place: "John moved to Texas" ends his being in Ohio, unless one place is known to lie in the other. A visit does not
+  change where someone lives. "Where was John before?", "What did John own before?" and "When did John stop owning the
+  truck?" ask about what has ended.
+- `knownAsOf` (a date and time) answers from what had been read by then: "what would you have said on 3 March?"
 - Knowledge and belief: "Does Anna know that Max owns a car?" is answered from what was said about Anna. That Max owns
   one does not show that she knows. "Who believes that ...?" names the holder.
 - Each piece of evidence lists its `assertions`: the sentence, who said it, when it was said, when it says the fact
@@ -346,7 +350,8 @@ The sidecar remembers who the two sides are, so the model's "you" is the user an
 ## Milestones
 
 See [docs/evolution-plan.md](docs/evolution-plan.md). Milestones 1 (true sentences leave no false facts), 2
-(ambiguity is kept, not hidden) and 3 (who is meant) are implemented; place and history is next.
+(ambiguity is kept, not hidden), 3 (who is meant) and 4 (place and history) are implemented; relations between people
+are next.
 
 ---
 
@@ -499,9 +504,9 @@ This supports expanding from static facts into actions, consequences, and narrat
 
 - **Time, implemented**: tense, "until / since" an event, order of telling, and dates for yesterday / last week / three
   days ago (UTC days).
-- **Time, planned**: durations, time zones, and what was believed on a given date.
-- **Location, implemented**: in / on / under / near, and containment.
-- **Location, planned**: moving changes where someone is; geography and distance.
+- **Time, planned**: durations, and time zones.
+- **Location, implemented**: in / on / under / near, containment, and moving from one place to another.
+- **Location, planned**: geography and distance.
 
 ---
 

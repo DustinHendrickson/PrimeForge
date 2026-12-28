@@ -61,7 +61,7 @@ Each was reproduced by running sentences through the system.
 | 5 | High | Not owning one particular truck was taken as owning no truck | **Fixed** |
 | 6 | High | Ambiguity is settled silently ("saw the man with the telescope") | **Fixed** for pronouns and prepositional phrases |
 | – | High | Everyone with one name was one person: "Dustin is a doctor" and another Dustin's address were joined | **Fixed** in milestone 3 |
-| 7 | Medium | Moving does not change where someone is | Open: milestone 4 |
+| 7 | Medium | Moving does not change where someone is | **Fixed** in milestone 4 |
 | 8 | Medium | "My brother John" does not relate John to the speaker as brother | Open: milestone 5 |
 | 9 | Medium | Conditionals are stored but never applied | Open: milestone 6 |
 | 10 | Medium | A misparse looks the same as a good parse | **Partly fixed**: words left out are reported. A wrong parse that uses every word is not noticed |
@@ -156,6 +156,7 @@ The rules, all in [`FactTimeline`](../src/Answering/FactTimeline.cs):
 2. Two plain statements that disagree are a dispute, not a change.
 3. A weak source cannot end what a stronger one said.
 4. Only an event that is plainly said to have happened changes anything.
+5. Nothing is in two places: a move ends every earlier place, unless one is known to lie in the other (milestone 4).
 
 This is a small part of the [Event Calculus](https://en.wikipedia.org/wiki/Event_calculus): events start and end states, and a state lasts until something ends it. [VerbNet](https://verbs.colorado.edu/verb-index/vn/give-13.1.php) describes giving the same way, as possession at the start and at the end of the event.
 
@@ -203,7 +204,7 @@ Items marked † are described from general knowledge; the source was not checke
 | [Description logics](https://arxiv.org/abs/1201.4089) | Kinds, individuals, open world: not known is not false | Here, exceptions override (penguins do not fly), which classical description logic does not allow † |
 | First-order and modal logic † | NOT, IF, quantity words, knowledge and belief | No general theorem proving, on purpose: every answer must stay explainable |
 | [Factuality (FactBank)](https://catalog.ldc.upenn.edu/LDC2009T23) | Whether an event happened, according to whom | Milestone 1 applies the idea with word lists |
-| [Temporal databases (TSQL2)](https://homes.cs.aau.dk/~csj/Papers/Files/1994_jensenTR2051.pdf) | Valid and recorded time | "What did we believe on that date?" is still to come |
+| [Temporal databases (TSQL2)](https://homes.cs.aau.dk/~csj/Papers/Files/1994_jensenTR2051.pdf) | Valid and recorded time | Asking as of a date works through the API (`knownAsOf`) |
 | [Event sourcing](https://martinfowler.com/eaaDev/EventSourcing.html) | Changes are kept, and the present is worked out from them | Assertions are kept on edges, not in one ordered log |
 | [Provenance (W3C PROV)](https://www.w3.org/ns/prov-o) | Who, from what, by which activity | A mapping would be straightforward; no need yet |
 | Knowledge graphs, [RDF 1.2](https://www.w3.org/TR/2025/WD-rdf12-concepts-20250806/) | Triples, with statements about statements. RDF 1.2 (a working draft when checked) lets a triple be mentioned without being asserted | PrimeForge does this with operators such as `THINK(IS)` |

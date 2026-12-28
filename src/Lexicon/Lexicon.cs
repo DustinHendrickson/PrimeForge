@@ -333,7 +333,7 @@ public static class Lexicon
 
     public static readonly HashSet<string> RegularVerbs = Set(
         "walk", "talk", "want", "like", "love", "hate", "need", "help", "play", "work", "look", "watch", "listen",
-        "touch", "move", "happen", "live", "die", "call", "ask", "answer", "open", "close", "start", "stop", "try",
+        "touch", "move", "place", "happen", "live", "die", "call", "ask", "answer", "open", "close", "start", "stop", "try",
         "use", "kill", "jump", "climb", "cook", "clean", "wash", "carry", "push", "pull", "pick", "kick", "bark",
         "smile", "laugh", "cry", "wait", "stay", "visit", "learn", "remember", "believe", "hope", "wish", "agree",
         "enjoy", "prefer", "own", "possess", "contain", "belong", "seem", "appear", "exist", "occur", "cause",
@@ -418,7 +418,8 @@ public static class Lexicon
         ["place"] = Set("place", "house", "home", "room", "kitchen", "bedroom", "city", "town", "village", "country",
             "world", "garden", "park", "street", "road", "school", "store", "shop", "forest", "field", "river",
             "lake", "sea", "ocean", "mountain", "hill", "beach", "yard", "office", "church", "hospital", "farm",
-            "ground", "floor", "sky", "earth", "land", "island", "desert", "building", "inside", "outside", "here", "there", "somewhere"),
+            "ground", "floor", "sky", "earth", "land", "island", "desert", "building", "library", "museum", "airport", "station", "restaurant", "hotel", "market", "theater", "bathroom", "basement", "attic", "garage", "hall", "barn", "cave", "zoo",
+            "castle", "prison", "university", "college", "apartment", "state", "continent", "region", "inside", "outside", "here", "there", "somewhere"),
         ["time"] = Set("time", "moment", "second", "minute", "hour", "day", "night", "morning", "afternoon", "evening",
             "week", "month", "year", "century", "today", "yesterday", "tomorrow", "now", "while", "season", "summer",
             "winter", "spring", "autumn", "fall", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"),
@@ -436,9 +437,15 @@ public static class Lexicon
     /// <summary>Verbs whose place phrase says where the object ends up: "put the book on the table".</summary>
     public static readonly HashSet<string> PlacementVerbs = Set("put", "place", "lay", "set", "hide", "keep", "store", "hang", "drop", "leave", "stick", "pour", "park", "load");
 
+    /// <summary>What one can come to or arrive in without being anywhere: "came to the conclusion", "arrived in March".</summary>
+    public static readonly HashSet<string> Nowhere = Set("conclusion", "decision", "agreement", "end", "point", "idea", "answer", "question", "topic", "subject", "sleep", "war",
+        "work", "rescue", "power", "life", "aid", "attention", "tear", "hurry", "time", "moment", "day", "night", "morning", "afternoon", "evening", "week", "month", "year",
+        "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december",
+        "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "spring", "summer", "autumn", "winter");
+
     /// <summary>Common nouns whose endings look adjectival.</summary>
     private static readonly HashSet<string> KnownNouns = Set(
-        "animal", "festival", "hospital", "capital", "signal", "metal", "crystal", "terminal", "criminal", "individual",
+        "library", "animal", "festival", "hospital", "capital", "signal", "metal", "crystal", "terminal", "criminal", "individual",
         "native", "relative", "detective", "motive", "objective", "machine", "medal", "pedal", "rival", "arrival", "potential");
 
     /// <summary>

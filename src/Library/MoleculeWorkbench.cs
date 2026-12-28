@@ -38,7 +38,7 @@ public class MoleculeWorkbench
     /// <summary>What a component's from and to may name.</summary>
     public static readonly IReadOnlyList<string> References = new[]
     {
-        "subject", "object", "indirect_object", "complement", "story", "#concept (any word, e.g. #leg)", "pobj:with (the object of a preposition)"
+        "subject", "lone_subject (the subject when there is no object)", "object", "indirect_object", "complement", "story", "#concept (any word, e.g. #leg)", "pobj:with (the object of a preposition)", "place:to (the same, only if one can be in it)"
     };
 
     private readonly IPrimeScriptRepository _scripts;
@@ -155,9 +155,9 @@ public class MoleculeWorkbench
     }
 
     private static bool IsReference(string reference) =>
-        reference is "subject" or "object" or "indirect_object" or "complement" or "story"
+        reference is "subject" or "lone_subject" or "place:object" or "object" or "indirect_object" or "complement" or "story"
         || Regex.IsMatch(reference, @"^#[a-z][a-z -]*$")
-        || Regex.IsMatch(reference, @"^pobj:[a-z]+(,[a-z]+)*$");
+        || Regex.IsMatch(reference, @"^(pobj|place):[a-z]+(,[a-z]+)*$");
 
     private void Load()
     {

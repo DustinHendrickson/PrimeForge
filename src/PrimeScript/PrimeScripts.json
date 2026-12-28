@@ -1355,6 +1355,93 @@
         { "relation": "AFTER(BE_SOMEWHERE)", "from": "subject", "to": "@here" }
       ],
       "examples": [ { "sentence": "Sundance came.", "expect": [ "AFTER(BE_SOMEWHERE): {Sundance, here}" ] } ]
+    },
+    // Changes of place, written as ordinary BE_SOMEWHERE facts with a time, as changes of possession are. "place:" takes only
+    // what one can be in. RELOCATE comes before GO: it is the one move that changes where someone lives.
+    {
+      "name": "RELOCATE", "description": "Moving house or moving over: X is there since then, and lives there if it is a place to live",
+      "verbs": [ "move" ],
+      "components": [
+        { "relation": "BE_SOMEWHERE", "from": "lone_subject", "to": "pobj:to,into,onto", "time": "since" },
+        { "relation": "INSIDE", "from": "lone_subject", "to": "place:to,into", "time": "since" },
+        { "relation": "BE_SOMEWHERE", "from": "lone_subject", "to": "place:from,out of", "time": "until" },
+        { "relation": "INSIDE", "from": "lone_subject", "to": "place:from,out of", "time": "until" },
+        { "relation": "NOT(BE_SOMEWHERE)", "from": "lone_subject", "to": "place:from,out of", "time": "since" },
+        { "relation": "NOT(INSIDE)", "from": "lone_subject", "to": "place:from,out of", "time": "since" }
+      ],
+      "examples": [
+        { "sentence": "John moved to Texas.", "expect": [ "BE_SOMEWHERE: {John, Texas}", "INSIDE: {John, Texas}" ] },
+        { "sentence": "John moved to the window.", "expect": [ "BE_SOMEWHERE: {John, window}" ], "reject": [ "INSIDE: {John, window}" ] },
+        { "sentence": "John did not move to Texas.", "expect": [ "NOT(MOVE_TO): {John, Texas}" ], "reject": [ "BE_SOMEWHERE: {John, Texas}" ] }
+      ]
+    },
+    {
+      "name": "GO", "description": "X is there since then, and no longer where it came from",
+      "verbs": [ "go", "travel", "return", "come", "arrive", "run", "walk", "hurry", "rush", "march", "ride", "drive", "fly", "swim", "crawl", "wander", "climb", "hop", "jump" ],
+      "components": [
+        { "relation": "BE_SOMEWHERE", "from": "subject", "to": "pobj:to,into,onto", "time": "since" },
+        { "relation": "INSIDE", "from": "subject", "to": "place:to,into", "time": "since" },
+        { "relation": "BE_SOMEWHERE", "from": "subject", "to": "place:in,at", "time": "since" },
+        { "relation": "BE_SOMEWHERE", "from": "subject", "to": "place:from,out of", "time": "until" },
+        { "relation": "INSIDE", "from": "subject", "to": "place:from,out of", "time": "until" },
+        { "relation": "NOT(BE_SOMEWHERE)", "from": "subject", "to": "place:from,out of", "time": "since" },
+        { "relation": "NOT(INSIDE)", "from": "subject", "to": "place:from,out of", "time": "since" }
+      ],
+      "examples": [
+        { "sentence": "Rex went to the kitchen.", "expect": [ "BE_SOMEWHERE: {Rex, kitchen}", "INSIDE: {Rex, kitchen}" ] },
+        { "sentence": "Rex wants to go to the kitchen.", "expect": [ "WANT(MOVE): {Rex, story:go}" ], "reject": [ "BE_SOMEWHERE: {Rex, kitchen}" ] },
+        { "sentence": "Rex goes to the kitchen.", "expect": [ "MOVE_TO: {Rex, kitchen}" ], "reject": [ "BE_SOMEWHERE: {Rex, kitchen}" ] }
+      ]
+    },
+    {
+      "name": "CARRY", "description": "What X takes along is there since then",
+      "verbs": [ "move", "bring", "carry", "take", "drive", "fly", "ride", "walk" ],
+      "components": [
+        { "relation": "BE_SOMEWHERE", "from": "object", "to": "pobj:to,into,onto", "time": "since" },
+        { "relation": "INSIDE", "from": "object", "to": "place:to,into", "time": "since" },
+        { "relation": "BE_SOMEWHERE", "from": "object", "to": "place:from,out of", "time": "until" },
+        { "relation": "INSIDE", "from": "object", "to": "place:from,out of", "time": "until" },
+        { "relation": "NOT(BE_SOMEWHERE)", "from": "object", "to": "place:from,out of", "time": "since" },
+        { "relation": "NOT(INSIDE)", "from": "object", "to": "place:from,out of", "time": "since" }
+      ],
+      "examples": [
+        { "sentence": "Dustin moved the book to the shelf.", "expect": [ "BE_SOMEWHERE: {book, shelf}" ], "reject": [ "BE_SOMEWHERE: {Dustin, shelf}" ] }
+      ]
+    },
+    {
+      "name": "LEAVE", "description": "X was there until then, and is not since",
+      "verbs": [ "leave", "exit" ],
+      "components": [
+        { "relation": "BE_SOMEWHERE", "from": "subject", "to": "place:object", "time": "until" },
+        { "relation": "INSIDE", "from": "subject", "to": "place:object", "time": "until" },
+        { "relation": "NOT(BE_SOMEWHERE)", "from": "subject", "to": "place:object", "time": "since" },
+        { "relation": "NOT(INSIDE)", "from": "subject", "to": "place:object", "time": "since" }
+      ],
+      "examples": [
+        { "sentence": "Rex left the garden.", "expect": [ "NOT(BE_SOMEWHERE): {Rex, garden}" ] },
+        { "sentence": "Rex left the bone.", "expect": [ "MOVE: {Rex, bone}" ], "reject": [ "NOT(BE_SOMEWHERE): {Rex, bone}" ] }
+      ]
+    },
+    {
+      "name": "ENTER", "description": "X is in it since then",
+      "verbs": [ "enter" ],
+      "components": [
+        { "relation": "BE_SOMEWHERE", "from": "subject", "to": "place:object", "time": "since" },
+        { "relation": "INSIDE", "from": "subject", "to": "place:object", "time": "since" }
+      ],
+      "examples": [
+        { "sentence": "Rex entered the house.", "expect": [ "INSIDE: {Rex, house}" ] }
+      ]
+    },
+    {
+      "name": "PUT", "description": "Y is there since then",
+      "verbs": [ "put", "place", "lay", "set", "hide", "hang", "drop", "leave", "stick", "pour", "park", "load" ],
+      "components": [
+        { "relation": "BE_SOMEWHERE", "from": "object", "to": "pobj:on,onto,in,into,inside,under,beside,near,behind", "time": "since" }
+      ],
+      "examples": [
+        { "sentence": "Dustin placed the book on the table.", "expect": [ "BE_SOMEWHERE: {book, table}" ] }
+      ]
     }
   ]
 }

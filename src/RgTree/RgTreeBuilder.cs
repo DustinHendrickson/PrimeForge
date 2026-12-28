@@ -17,6 +17,8 @@ public class RgTreeBuilder : IRgTreeBuilder
         tree.Mood = syntaxTree.Feature("mood") is { Length: > 0 } mood ? mood : "declarative";
         var wh = syntaxTree.Feature("wh");
         tree.WhWord = wh.Length > 0 ? wh : null;
+        tree.Earlier = syntaxTree.Feature("earlier") == "true";
+        tree.Change = syntaxTree.Feature("change") is { Length: > 0 } change ? change : null;
         return tree;
     }
 

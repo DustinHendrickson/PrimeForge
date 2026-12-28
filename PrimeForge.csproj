@@ -29,6 +29,7 @@
     <Compile Include="src\Provenance\FactTime.cs" />
     <Compile Include="src\Answering\FactTimeline.cs" />
     <Compile Include="src\Answering\ReadingOverlay.cs" />
+    <Compile Include="src\Answering\MemoryAsOf.cs" />
     <Compile Include="src\SemanticCompiler\Focus.cs" />
     <Compile Include="src\Identity\Identities.cs" />
     <Compile Include="src\Identity\IdentityService.cs" />

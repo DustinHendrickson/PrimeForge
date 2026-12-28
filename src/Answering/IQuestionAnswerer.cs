@@ -37,6 +37,9 @@ public class AskRequest
     /// <summary>Node id for "you" in the question.</summary>
     public string? AddresseeId { get; set; }
 
+    /// <summary>Answer from what had been read by this moment: "what would you have said on 3 March?" Null = everything read.</summary>
+    public DateTime? KnownAsOf { get; set; }
+
     /// <summary>Record a SuccessfulUse on the edges that decided each answer (raises Strength; Confidence never moves).</summary>
     public bool Reinforce { get; set; }
 

@@ -68,7 +68,13 @@ public class SyntaxParser : ISyntaxParser
             : "declarative";
 
         string? whWord = null;
-        if (mood == "interrogative") tokens = ReorderQuestion(tokens, out whWord);
+        var earlier = false;
+        string? change = null;
+        if (mood == "interrogative")
+        {
+            tokens = WithoutHistory(tokens, out earlier, out change);
+            tokens = ReorderQuestion(tokens, out whWord);
+        }
         else tokens = UndoQuotativeInversion(tokens);
 
         var root = tokens.Count == 0
@@ -85,6 +91,8 @@ public class SyntaxParser : ISyntaxParser
         root.Features["mood"] = mood;
         root.Features["text"] = Tokenizer.Detokenize(words);
         if (whWord != null) root.Features["wh"] = whWord;
+        if (earlier) root.Features["earlier"] = "true";
+        if (change != null) root.Features["change"] = change;
         return root;
     }
 
@@ -113,6 +121,38 @@ public class SyntaxParser : ISyntaxParser
     private static IEnumerable<SyntaxTreeNode> Flatten(SyntaxTreeNode node) => node.Children.SelectMany(Flatten).Prepend(node);
 
     // ------------------------------------------------------------------ questions
+
+    /// <summary>
+    /// Questions about how things came to be are questions about a state, asked of its history: "What did John own before?" is
+    /// "What did John own?", and "When did John stop owning it?" is "When did John own it?", asked of the end.
+    /// </summary>
+    private static List<TaggedToken> WithoutHistory(List<TaggedToken> tokens, out bool earlier, out string? change)
+    {
+        (earlier, change) = (false, null);
+        var list = new List<TaggedToken>(tokens);
+        if (list.Count > 3 && list[^1].Lower is "before" or "previously" or "earlier")
+        {
+            list.RemoveAt(list.Count - 1);
+            earlier = true;
+        }
+        if (list.Count < 5 || list[0].Lower != "when" || list[1].Lemma != "do") return list;
+        for (var i = 3; i + 1 < list.Count; i++)
+        {
+            var kind = list[i].Lower switch { "stop" or "quit" or "cease" => Changes.End, "start" or "begin" => Changes.Begin, _ => null };
+            var next = list[i + 1];
+            if (kind == null || Lexicon.VerbForm(next.Text) is not { Tag: "VBG" } verb) continue;
+            change = kind;
+            list.RemoveAt(i);
+            if (verb.Lemma == "be")
+            {
+                list.RemoveAt(i);
+                list[1] = new TaggedToken { Index = list[1].Index, Text = "was", Tag = "VBD", Lemma = "be", Features = list[1].Features };
+            }
+            else list[i] = new TaggedToken { Index = next.Index, Text = verb.Lemma, Tag = "VB", Lemma = verb.Lemma };
+            break;
+        }
+        return list;
+    }
 
     /// <summary>"Is Sundance a dog" → "Sundance Is a dog"; "Where is Sundance" → "Sundance is where"; "What does Dustin have" → "Dustin does have what".</summary>
     private static List<TaggedToken> ReorderQuestion(List<TaggedToken> tokens, out string? whWord)
@@ -697,6 +737,9 @@ public class SyntaxParser : ISyntaxParser
         return vg;
     }
 
+    private static bool StartsTime(List<TaggedToken> toks, int i) =>
+        i + 1 < toks.Count && toks[i].Lower is "last" or "next" && Lexicon.InNounClass(Lexicon.NounLemma(toks[i + 1].Lower, out _), "time");
+
     private NounPhrase? ParseNounPhrase(List<TaggedToken> toks, ref int i)
     {
         var start = i;
@@ -740,7 +783,8 @@ public class SyntaxParser : ISyntaxParser
             }
             else
             {
-                while (i < toks.Count && toks[i].Tag is "NN" or "NNS") np.HeadTokens.Add(toks[i++]);
+                // "bought a car last week": the time is not part of the car
+                while (i < toks.Count && toks[i].Tag is "NN" or "NNS" && !(np.HeadTokens.Count > 0 && StartsTime(toks, i))) np.HeadTokens.Add(toks[i++]);
             }
             np.Head = np.HeadTokens[^1];
             if (np.Head.Tag is "NN" or "NNS") np.Compounds.AddRange(np.HeadTokens.Take(np.HeadTokens.Count - 1));

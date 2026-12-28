@@ -19,7 +19,7 @@ How to read it:
 | 4 | Relationship | My brother John owns a red truck. | yes |
 | 5 | Action | Dustin gave the book to Maria. |  |
 | 6 | Event with a time | Dustin sold his blue car to Maria yesterday. |  |
-| 7 | Event with a direction | John moved to Texas. | yes |
+| 7 | Event with a direction | John moved to Texas. |  |
 | 8 | Simple negation | Dustin does not have a cat. |  |
 | 9 | Negated event | John did not sell the truck. |  |
 | 10 | Negated proposition | It is not true that Max owns a car. |  |
@@ -309,6 +309,8 @@ Every one of them is stored with its source (`alice`), the sentence, its id (`t.
 
 ## 7. Event with a direction
 
+**Said before:** John is in Ohio.
+
 **Input:** John moved to Texas.
 
 **RG Tree** (who does what, after grammar)
@@ -321,25 +323,25 @@ clause: move (past)
 
 **Interpretation chosen:** "To" with a verb of motion is where the motion went.
 
-**Known gap:** Moving somewhere does not yet change where someone is: that needs a rule that a new place replaces the old one (milestone 4).
-
 **Scripts run:** `move_motion`
 
 **Primes:** `MOVE`
 
-**Molecules:** none
+**Molecules:** `RELOCATE`
 
 **Representation and provenance**
 
 | Fact | Holds | Read by | Clause |
 |------|-------|---------|--------|
-| `MOVE: {John, story:move}` | as stated | `move_motion#1` | `story:t.s1` |
-| `MOVE_TO: {John, Texas}` | as stated | `move_motion#2` | `story:t.s1` |
-| event `move`: ACTOR john, TARGET texas | past | `story_instance` | `story:t.s1` |
+| `MOVE: {John, story:move}` | as stated | `move_motion#1` | `story:t.s2` |
+| `MOVE_TO: {John, Texas}` | as stated | `move_motion#2` | `story:t.s2` |
+| `BE_SOMEWHERE: {John, Texas}` | since | `molecule:RELOCATE#0` | `story:t.s2` |
+| `INSIDE: {John, Texas}` | since | `molecule:RELOCATE#0` | `story:t.s2` |
+| event `move`: ACTOR john, TARGET texas | past | `story_instance` | `story:t.s2` |
 
-Every one of them is stored with its source (`alice`), the sentence, its id (`t.s1`) and the time it was said (2026-01-01 00:00 UTC).
+Every one of them is stored with its source (`alice`), the sentence, its id (`t.s2`) and the time it was said (2026-01-01 01:00 UTC).
 
-**Graph changes:** 6 edges added, 0 existing edges given another assertion, 0 removed.
+**Graph changes:** 8 edges added, 0 existing edges given another assertion, 0 removed.
 
 **Questions it can now answer**
 
@@ -347,7 +349,10 @@ Every one of them is stored with its source (`alice`), the sentence, its id (`t.
 |----------|--------|-----|
 | Where did John move? | **Texas** (0.70) | John move |
 | Did John move? | **yes** (0.70) | Yes: John move |
-| Where is John? | **unknown**<br>Refuses to infer | Unknown. |
+| Where is John? | **Texas** (0.70) | BE_SOMEWHERE: {John, Texas} (since: "John moved to Texas."); INSIDE: {John, Texas} (since: "John moved to Texas.") |
+| Is John in Ohio? | **unknown**<br>Refuses to infer | Unknown; at another time: BE_SOMEWHERE: {John, Ohio} (until: "John moved to Texas."); INSIDE: {John, Ohio} (until: "John moved to Texas.") |
+| Was John in Ohio? | **yes** (0.70) | Yes: BE_SOMEWHERE: {John, Ohio} (until: "John moved to Texas."); INSIDE: {John, Ohio} (until: "John moved to Texas.") |
+| Where was John before? | **Ohio** (0.70) | BE_SOMEWHERE: {John, Ohio} (until: "John moved to Texas."); INSIDE: {John, Ohio} (until: "John moved to Texas.") |
 
 ## 8. Simple negation
 
@@ -959,7 +964,7 @@ Every one of them is stored with its source (`alice`), the sentence, its id (`t.
 | Question | Answer | Why |
 |----------|--------|-----|
 | Is Dustin the doctor a teacher? | **unknown**<br>Refuses to infer | Unknown: IS: {Dustin (doctor, Ohio), doctor} |
-| Where does Dustin the doctor live? | **Ohio** (0.49) | IS: {Dustin (doctor, Ohio), doctor}; Dustin (doctor, Ohio) live Ohio; BE_SOMEWHERE: {Dustin (doctor, Ohio), Ohio}; INSIDE: {Dustin (doctor, Ohio), Ohio} |
+| Where does Dustin the doctor live? | **Ohio** (0.49) | IS: {Dustin (doctor, Ohio), doctor}; BE_SOMEWHERE: {Dustin (doctor, Ohio), Ohio}; INSIDE: {Dustin (doctor, Ohio), Ohio} |
 | Does the teacher live in Ohio? | **unknown**<br>Refuses to infer | Unknown. |
 
 ## 22. Shared name, unsettled

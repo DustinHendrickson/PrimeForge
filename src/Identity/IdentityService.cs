@@ -57,6 +57,7 @@ public class IdentityService
                 }
                 var others = mentions.Where(m => m.Noun.Lemma != mention.Noun.Lemma).Select(m => m.Noun.Lemma).Distinct().ToList();
                 var decision = await DecideAsync(mention, others, discourse, asking: tree.Mood == "interrogative");
+                decision.Place = await PlaceOrPersonAsync(decision.Id);
                 decisions[mention.Noun.NodeId] = decision;
                 if (!mention.Contrast) shared ??= decision;
             }
@@ -141,6 +142,9 @@ public class IdentityService
         return await OpenAsync(mention, ranked.Take(MostOptions).ToList(), spoken, discourse, withNew: !asking,
             unknownDescription ? $"no {name} is known to be that" : "none of them is clearly the one this is about");
     }
+
+    private async Task<bool?> PlaceOrPersonAsync(string id) => await IsPlaceAsync(id) ? true
+        : (await _memory.GetEdgesForNodeAsync(id)).Any(e => e.ToNodeId == id && e.Type == "ACTOR" || e.FromNodeId == id && IsPerson(new SaidFact(id, e.Type, e.ToNodeId))) ? false : null;
 
     /// <summary>Somewhere things are: one Rome is taken for granted without remark.</summary>
     private async Task<bool> IsPlaceAsync(string id) =>

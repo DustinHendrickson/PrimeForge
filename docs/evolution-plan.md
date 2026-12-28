@@ -106,15 +106,39 @@ How well known somebody is never decides. Candidates are found from what is in f
 - `GET /api/query/about/{name}` shows the first bearer of a name only. `GET /api/identity?name=` lists all of them.
 - "Dustin, a doctor, lives in Ohio" is still only partly read. "Dustin the doctor" is understood.
 
-## Milestone 4: place and history
+## Milestone 4: place and history. Implemented
 
-- **Scope.** Moving changes where someone is. "Where was John before?" "When did he stop owning it?" "What did we believe on 3 March?"
-- **Architecture.** Relations that can hold only one value at a time (being somewhere) are declared, so that a new value replaces the old one.
-- **Interfaces.** `AskRequest.KnownAsOf`; a MOVE molecule with `since` BE_SOMEWHERE.
-- **Data.** None: both times are already stored.
-- **Tests.** Move twice, then ask now, before and in between; the garden is still in the city after someone leaves it; as-of answers never use later sentences.
-- **Accepted when** the "John moved to Texas" scenario answers "Where is John?" with Texas, and an as-of question before the sale says he owned the truck.
-- **Watch for.** Containment: being in Texas does not contradict being in Austin.
+**Scope.** Moving changes where something is, and what was so before can still be asked. Nothing is deleted: every earlier place keeps its sentence and its time.
+
+**Movement.** Six molecules write a place with `since` and the place left with `until`: RELOCATE (move), GO, CARRY (take, bring, move something), LEAVE, ENTER and PUT. Only what is plainly said to have happened counts, so "wants to go", "did not go" and "will go" change nothing. A place to be in is a place noun or a name known as a place, or the goal of a motion verb: "went to Rome" says where someone is, "left Maria" does not.
+
+**One place at a time** (`FactTimeline`)
+
+1. A change of place ends every earlier place, unless one is known to lie in the other. After "Anna went to Austin" she is still in Texas, when Austin is known to be in Texas.
+2. Leaving a place also ends being anywhere inside it. Leaving the garden says nothing about the city the garden is in.
+3. Two plain statements ("John is in Texas", "John is in Austin") both stand, since one may lie in the other.
+4. The old place is then *unknown*, not *no*, unless he is said to have left it: we may not know that Rome is not in Ohio.
+5. Living somewhere is ended by moving house, not by a visit. "Where does John live?" and "Where is John?" can have different answers.
+
+**Questions.** "Where was John before?" gives the last place that ended. "What did John own before?" gives what has ended. "When did John stop owning the truck?" and "When did he start living in Rome?" give the date of the event, or "by" the day it was told when no date was given. "Where was John two weeks ago?" uses the changes on both sides of that day.
+
+**As of a date.** `POST /api/query/ask` takes `knownAsOf`. The question is answered from what had been read by then, with the confidence it had then and without later reviews (`MemoryAsOf`). It records nothing.
+
+**Interfaces.** `AskRequest.KnownAsOf`, `MemoryAsOf`, `FactHistory`, `TimeLens.Living`, `Earlier` and `Latest`, the `place:` reference in molecules.
+
+**Data.** None: both times were already stored.
+
+**Tests.** `PlaceHistoryTests`, the examples of the six molecules, and "John moved to Texas" in the demonstration.
+
+**Known limits**
+
+- Sentences read before this milestone wrote no change of place. They have to be read again to count as a move.
+- "Went home" names no place that can be looked up.
+- Companions are not moved: after "Bill went to Paris with Anna", where Anna is stays unknown. Neither are things someone has with them.
+- Containment has no history of its own when it is used to compare two places.
+- A sentence is taken in the order it was told: "John moved to Texas last year", told after "John is in Rome", counts as the later one.
+- `knownAsOf` covers facts and open choices. Splitting or joining people is applied as it stands today, and an earlier version of a corrected fact is not rebuilt.
+- `knownAsOf` is available through the API, not yet as a question in words ("What did we believe on 3 March?") or on the page.
 
 ## Milestone 5: relations between people, and molecule contracts
 
